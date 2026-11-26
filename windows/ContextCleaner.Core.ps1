@@ -164,8 +164,11 @@ namespace ContextCleaner {
             ".git", "node_modules", "site-packages", "_deps", "deps", "CMakeFiles", "third_party", "third-party", "thirdparty", "3rdparty",
             "vendor", "external", "externals", "extern", "contrib", "test", "tests", "obj", "pods", "skills" };
         // full is the path of a folder with a ref-style name: true when it sits in or under a package folder, or is
-        // docs\reference, the reference manual that ships with a library.
+        // docs\reference, the reference manual that ships with a library. Your home folder's own name isn't part of
+        // that, whatever your account is called.
+        static readonly string HomePrefix = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\') + "\\";
         public static bool InPackages(string full) {
+            if (HomePrefix.Length > 1 && full.StartsWith(HomePrefix, StringComparison.OrdinalIgnoreCase)) full = full.Substring(HomePrefix.Length);
             string[] parts = full.Split('\\');
             for (int i = 0; i < parts.Length - 1; i++) { if (PackageNames.Contains(parts[i])) return true; }
             if (parts.Length < 2) return false;
@@ -175,7 +178,8 @@ namespace ContextCleaner {
         }
 
         // Looks through a folder, at any depth, for game files or a ref-style folder, just before something is moved.
-        // Returns null when there are none, "unchecked" when it was too big to look through in time, or what it found.
+        // Returns null when there are none, "unchecked" when it was too big to look through in time, "unreadable" when a
+        // folder in it couldn't be read, or what it found.
         // Links, junctions and .git aren't followed; in or under a package folder, ref-style names don't count. A .cue
         // sheet counts with a track beside it. A folder inside that can't be read leaves it unchecked.
         public static string FindGameData(string path, long maxEntries, int milliseconds) {
@@ -197,7 +201,7 @@ namespace ContextCleaner {
                 FindData data;
                 IntPtr handle = FindFirstFileExW(Long(dir) + @"\*", 1, out data, 0, IntPtr.Zero, 2);
                 // Gone meanwhile is nothing to check; still there but unreadable means what's in it can't be promised.
-                if (handle == Invalid) { if (GetFileAttributesW(Long(dir)) == 0xFFFFFFFF) continue; return games > 0 ? games + " game files (" + kind + ")" : "unchecked"; }
+                if (handle == Invalid) { if (GetFileAttributesW(Long(dir)) == 0xFFFFFFFF) continue; return games > 0 ? games + " game files (" + kind + ")" : "unreadable"; }
                 long cues = 0, tracks = 0;
                 try {
                     do {
@@ -1432,6 +1436,7 @@ function Test-CCStillOffered($Item, $Settings, $Running, [switch]$Quick) {
     if (-not $Quick -and $Item.Rule -ne 'temp-old' -and $script:GameCheckSkips -notcontains $Item.Rule) {
         $game = [ContextCleaner.Disk]::FindGameData($Item.Path, 3000000, 25000)
         if ($game -eq 'unchecked') { return 'Too big to check for game files' }
+        if ($game -eq 'unreadable') { return 'Holds a folder that can''t be read' }
         if ($game) { return 'Holds ' + $game }
     }
     if (-not (Test-CCAllowed $Item.Path $Settings)) { return 'Not allowed in a command' }

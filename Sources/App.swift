@@ -1345,7 +1345,9 @@ struct TrashWatchStatus: View {
         let total = watch.paths.count
         let left = watch.leftOut.isEmpty ? "" : " " + leftOutText
         if total == 0 && !watch.leftOut.isEmpty && watch.leftOut.values.allSatisfy({ $0 == .gone }) { return "Nothing to copy: already gone." }
-        if total == 0 { return "Nothing copied. " + leftOutText + " Scan again, then try once more." }
+        // A new scan helps only with what changed or couldn't be checked for open files. Game files stay game files.
+        let scanHelps = watch.leftOut.values.contains { $0 == .changed || $0 == .unchecked }
+        if total == 0 { return "Nothing copied. " + leftOutText + (scanHelps ? " Scan again, then try once more." : "") }
         if watch.done { return "Moved \(total == 1 ? "1 item" : (watch.leftOut.isEmpty ? "all " : "") + "\(total)") to the Trash, \(byteLabel(watch.movedBytes)). Empty it to get the space back." + left }
         if watch.moved.isEmpty { return "Copied a command for \(total == 1 ? "1 item" : "\(total) items"), \(byteLabel(watch.bytes)). Paste it and press Return." + left }
         return "\(watch.moved.count) of \(total) moved to the Trash, \(byteLabel(watch.movedBytes)). Waiting for the rest." + left
@@ -1358,7 +1360,7 @@ struct TrashWatchStatus: View {
     /// "Left out 2: 1 changed since the scan, 1 open in an app."
     private var leftOutText: String {
         let groups = Dictionary(grouping: watch.leftOut.values, by: { $0 })
-        let parts = [LeftOut.gameFiles, .originals, .tooBigToCheck, .changed, .open, .gone, .unsafe, .unchecked].compactMap { reason in groups[reason].map { "\($0.count) \(reason.rawValue.lowercased())" } }
+        let parts = [LeftOut.gameFiles, .originals, .tooBigToCheck, .unreadable, .changed, .open, .gone, .unsafe, .unchecked].compactMap { reason in groups[reason].map { "\($0.count) \(reason.rawValue.lowercased())" } }
         return "Left out \(watch.leftOut.count): " + parts.joined(separator: ", ") + "."
     }
 }

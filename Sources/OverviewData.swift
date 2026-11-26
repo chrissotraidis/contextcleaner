@@ -579,11 +579,11 @@ func refNameIsNoise(_ lower: String, inPackages: Bool, parent: String) -> Bool {
     inPackages || ((lower == "reference" || lower == "references") && ["docs", "doc"].contains(parent.lowercased()))
 }
 /// What a check just before copying found inside a folder: nothing, game files or a ref-style folder, or that it was too
-/// big to walk in time or couldn't be read.
-enum GameCheck: Equatable { case none, found(String), unchecked }
+/// big to walk in time, or that a folder in it couldn't be read.
+enum GameCheck: Equatable { case none, found(String), unchecked, unreadable }
 /// Walks a folder, as a scan does, looking for game files or a ref-style folder anywhere inside. Links, other disks and
 /// .git aren't followed; in or inside a package folder (node_modules, _deps, docs…), ref-style names don't count.
-/// A .cue sheet counts with a track (.bin, .img) beside it. A folder inside that can't be read leaves it unchecked.
+/// A .cue sheet counts with a track (.bin, .img) beside it. A folder that can't be read says so: what's in it can't be promised.
 func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval = 25) -> GameCheck {
     var st = stat()
     guard lstat(path, &st) == 0 else { return .none }
@@ -598,13 +598,15 @@ func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterva
         }
         return gameFileKinds.contains(kind) ? .found(gameFilesPhrase([(kind, 1)], bytes: nil)) : .none
     }
-    // The item itself may be a package folder, or sit in one: a ticked node_modules is all packages.
-    let rootInPackages = path.split(separator: "/").contains { packageFolderNames.contains($0.lowercased()) }
+    // The item itself may be a package folder, or sit in one: a ticked node_modules is all packages. Your home folder's
+    // own name isn't part of that, whatever your account is called.
+    let home = NSHomeDirectory()
+    let rootInPackages = (path.hasPrefix(home + "/") ? path.dropFirst(home.count) : Substring(path)).split(separator: "/").contains { packageFolderNames.contains($0.lowercased()) }
     func leaf(_ path: String) -> String { (path as NSString).lastPathComponent }
     if originalsNames.contains(name.lowercased()), !refNameIsNoise(name.lowercased(), inPackages: rootInPackages, parent: leaf((path as NSString).deletingLastPathComponent)) {
         return .found("a \(name) folder")
     }
-    guard let root = try? BulkCursor(path, top: nil) else { return .unchecked }
+    guard let root = try? BulkCursor(path, top: nil) else { return .unreadable }
     struct Level { let cursor: BulkCursor; let path: String; let inPackages: Bool; var cues = 0; var tracks = 0 }
     var stack = [Level(cursor: root, path: path, inPackages: rootInPackages)], count = 0, found: [String: Int] = [:]
     let started = ProcessInfo.processInfo.systemUptime
@@ -612,14 +614,14 @@ func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterva
     // A folder is done: its .cue sheets count if a track sat beside them.
     func close(_ level: Level) { if level.cues > 0 && level.tracks > 0 { found[".cue", default: 0] += level.cues } }
     // Stopped before the end: what was found so far still counts; with nothing found, nothing can be promised.
-    func stopped() -> GameCheck { stack.forEach(close); return found.isEmpty ? .unchecked : .found(phrase()) }
+    func stopped(_ why: GameCheck) -> GameCheck { stack.forEach(close); return found.isEmpty ? why : .found(phrase()) }
     while let level = stack.last {
         count += 1
-        if count > limit || ProcessInfo.processInfo.systemUptime - started > seconds { return stopped() }
+        if count > limit || ProcessInfo.processInfo.systemUptime - started > seconds { return stopped(.unchecked) }
         let entry: BulkCursor.Entry?
         do { entry = try level.cursor.next() }
         catch let error as POSIXError where error.code == .ENOENT || error.code == .EDEADLK { close(stack.removeLast()); continue }   // removed meanwhile, or only in iCloud
-        catch { return stopped() }
+        catch { return stopped(.unreadable) }
         guard let entry else { close(stack.removeLast()); continue }
         if entry.isLink || entry.isMountPoint || entry.device != st.st_dev { continue }
         if entry.isDirectory {
@@ -629,7 +631,7 @@ func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterva
             let child = level.path + "/" + entry.name
             do { stack.append(Level(cursor: try BulkCursor(child, top: nil), path: child, inPackages: level.inPackages || packageFolderNames.contains(lower))) }
             catch let error as POSIXError where error.code == .ENOENT || error.code == .EDEADLK { }
-            catch { return stopped() }
+            catch { return stopped(.unreadable) }
         } else if let kind = fileKind(entry.name) {
             let size = max(entry.logical, entry.allocated)
             if kind == ".cue" { stack[stack.count - 1].cues += 1 }
@@ -676,7 +678,7 @@ func freesNothing(_ m: FolderMeasurement) -> Advice? {
 /// Each reads after a count: "2 changed since the scan". Not allowed: a link, a protected place or a name with control
 /// characters. Not checked: macOS didn't let Context Cleaner see which files apps have open, so nothing was copied.
 enum LeftOut: String, Codable, Equatable { case changed = "Changed since the scan", open = "Open in an app", gone = "Already gone", unsafe = "Not allowed in a command", unchecked = "Not checked for open files", originals = "Holds files a project needs to build",
-    gameFiles = "Holds game files or a ref folder", tooBigToCheck = "Too big to check for game files" }
+    gameFiles = "Holds game files or a ref folder", tooBigToCheck = "Too big to check for game files", unreadable = "Holds a folder that can't be read" }
 /// Re-reads folders just before a Trash command is copied. A folder is left out if it's gone, if an app has a file
 /// open in it, or if it or anything inside it changed after the scan saw it. Metadata only.
 func recheck(_ items: [(path: String, seen: Date?)], open: [ProcessEvidence]?, slack: TimeInterval = 60) -> (ready: [String], leftOut: [String: LeftOut]) {

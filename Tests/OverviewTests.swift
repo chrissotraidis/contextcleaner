@@ -829,6 +829,11 @@ import Foundation
               && !holdsGameFiles(withTypes(item("/Users/x/GitHub/a/build", .workspace, gib), [(".cue", 2_000)])),
               "a folder of tiny .gbc files isn't game data; a .cue sheet is with disc-size tracks, and isn't on its own or beside a build's small .bin files")
         check(gameDataInside(walk + "/plain", limit: 1) == .unchecked, "a folder too big to look through in time is reported as unchecked, so it's left out")
+        make("locked/inner/a.txt", file: true)
+        chmod(walk + "/locked/inner", 0)
+        let lockedCheck = gameDataInside(walk + "/locked"), lockedRoot = gameDataInside(walk + "/locked/inner")
+        chmod(walk + "/locked/inner", 0o755)
+        check(lockedCheck == .unreadable && lockedRoot == .unreadable && LeftOut.unreadable.rawValue == "Holds a folder that can't be read", "an item with a folder that can't be read is left out, and says why")
         // A second look: only folders are flagged as possibly holding game files, and 32 KiB ROMs count.
         make("mixed/run/a.txt", file: true); make("mixed/notes.txt", file: true)
         var besideGames = item(walk + "/mixed", .workspace, 3 * gib); besideGames.latestModifiedAt = sixtyDaysAgo

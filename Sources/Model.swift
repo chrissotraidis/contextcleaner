@@ -1035,6 +1035,7 @@ struct FolderRow: Identifiable {
                 case .none: continue
                 case .found: result.leftOut[path] = .gameFiles
                 case .unchecked: result.leftOut[path] = .tooBigToCheck
+                case .unreadable: result.leftOut[path] = .unreadable
                 }
                 result.ready.removeAll { $0 == path }
             }

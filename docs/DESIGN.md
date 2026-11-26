@@ -189,7 +189,7 @@ Use the native toolbar material and grouping. Keep content backgrounds quiet; ap
 - **Filters never strand you.** A size filter that hides every item says what the hidden items come to, with one button that lists them again.
 ## 0.28: what can't come back is never in a command
 
-- **Game files by what they are.** Disc images and ROMs are recognized by file type and size (100 KiB or more each; a .cue sheet always), wherever they sit: generated, work, sources and artifacts folders hold them as often as ref does. A folder holding them is Review first, "Holds game files", and never offered whole; items inside are offered one by one, marked and never ticked for you.
+- **Game files by what they are.** Disc images and ROMs are recognized by file type and size (32 KiB or more each, the smallest real ROM; a .cue sheet always), wherever they sit: generated, work, sources and artifacts folders hold them as often as ref does. A folder holding them is Review first, "Holds game files", and never offered whole; items inside are offered one by one, marked and never ticked for you.
 - **Look again before copying.** Every ticked item, except caches a tool owns and simulators, is walked at any depth just before its command is copied. Game files or a ref-style folder leave it out, and so does a walk that can't finish in time.
 - **Not broken, private.** Folders macOS keeps private are counted apart from folders that couldn't be read, in orange, as needing Full Disk Access.
 - **Show what a choice adds.** Free Up Space says what a shorter untouched time adds and how much of it loses nothing, as links.

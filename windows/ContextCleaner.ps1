@@ -1420,7 +1420,7 @@ function Restore-Placement {
 On $window 'Closing' {
     Save-Note
     # A downloaded, checked update goes in once the window has closed.
-    if ($script:UpdateStage -and -not $script:UpdateLaunched) { Install-Update }
+    if ($script:UpdateStage -and -not $script:UpdateLaunched -and $script:Settings.autoUpdate) { Install-Update -Quiet }
     $b = if ($window.WindowState -eq 'Normal') { New-Object Windows.Rect $window.Left, $window.Top, $window.ActualWidth, $window.ActualHeight } else { $window.RestoreBounds }
     $script:Settings = Get-CCSettings
     $script:Settings.window = [pscustomobject]@{ Left = [int]$b.Left; Top = [int]$b.Top; Width = [int]$b.Width; Height = [int]$b.Height; Max = ($window.WindowState -eq 'Maximized') }
@@ -1474,12 +1474,18 @@ $script:UpdateTimer.add_Tick({
 })
 # Hands the swap to a script that waits for this window's process to end. Only where Context Cleaner may write its own
 # folder; otherwise the release page opens instead.
-function Install-Update([switch]$Relaunch) {
+# -Quiet is for closing the window: nothing opens, and an update that can't go in simply waits.
+function Install-Update([switch]$Relaunch, [switch]$Quiet) {
     if (-not $script:UpdateStage -or $script:UpdateLaunched) { return }
     $target = $PSScriptRoot
     $probe = Join-Path $target ('.cc-write-test-' + [guid]::NewGuid().ToString('N'))
     try { [IO.File]::WriteAllText($probe, ''); Remove-Item -LiteralPath $probe -Force }
-    catch { Set-Message 'Context Cleaner can''t replace its own files where it is. Download the new version from GitHub.'; Start-Process 'https://github.com/chrissotraidis/contextcleaner/releases'; return }
+    catch {
+        if (-not $Quiet) { Set-Message 'Context Cleaner can''t replace its own files where it is. Download the new version from GitHub.'; Start-Process 'https://github.com/chrissotraidis/contextcleaner/releases' }
+        return
+    }
+    # The checked download must still be there; a folder cleaned up meanwhile means checking again later.
+    if (-not (Test-Path -LiteralPath (Join-Path $script:UpdateStage 'ContextCleaner.ps1'))) { $script:UpdateStage = $null; $ui.MessageUpdate.Visibility = 'Collapsed'; return }
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = Get-CCPowerShell
     $start.Arguments = Get-CCInstallArguments $PID $script:UpdateStage $target -Relaunch:$Relaunch

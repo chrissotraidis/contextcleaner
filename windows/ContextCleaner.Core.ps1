@@ -51,7 +51,7 @@ namespace ContextCleaner {
         public string Path; public bool Exists; public bool Link;
         public long Bytes; public long SharedBytes; public long Files; public long CloudOnly; public long Unreadable;
         public DateTime? Latest;
-        // Disc images and ROMs (100 KiB or more each; a .cue sheet always), and ref-style folders, seen inside. As on the Mac.
+        // Disc images and ROMs (32 KiB or more each; a .cue sheet always), and ref-style folders, seen inside. As on the Mac.
         public long GameFiles; public long RefFolders; public string GameKind;
     }
 
@@ -116,7 +116,7 @@ namespace ContextCleaner {
         }
 
         // Disc images, cartridge ROMs and the data files of games that ship them: what you supply to build a port.
-        // Ambiguous kinds such as .bin, .zip or .pak aren't here. Real ones are 100 KiB or more; a .cue sheet is small text.
+        // Ambiguous kinds such as .bin, .zip or .pak aren't here. The smallest real cartridge ROM is 32 KiB; a .cue sheet is small text.
         static readonly HashSet<string> GameKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             ".iso", ".rvz", ".wbfs", ".gcm", ".gcz", ".ciso", ".cso", ".chd", ".cue", ".xci", ".nsp", ".wux", ".wud",
             ".z64", ".n64", ".v64", ".sfc", ".smc", ".gba", ".nds", ".3ds", ".cia", ".nes", ".gb", ".gbc", ".gen", ".sms",
@@ -131,7 +131,7 @@ namespace ContextCleaner {
         }
         public static bool IsGameFile(string name, long size) {
             string kind = GameKindOf(name);
-            return kind != null && (kind == ".cue" || size >= 100 * 1024);
+            return kind != null && (kind == ".cue" || size >= 32 * 1024);
         }
         public static bool IsOriginalsName(string name) { return OriginalsNames.Contains(name); }
         // Package folders use ref-style names, and git keeps its own refs; neither is a project's files.
@@ -189,6 +189,8 @@ namespace ContextCleaner {
                 long size = OnDisk(path, single.Attributes, ((long)single.SizeHigh << 32) | single.SizeLow);
                 if (size >= LinkCheckMinimum && Links(path) > 1) m.SharedBytes = size; else m.Bytes = size;
                 m.Files = 1;
+                // A disc image or ROM on its own, such as one in Downloads, counts like one inside a folder.
+                if (IsGameFile(System.IO.Path.GetFileName(path), ((long)single.SizeHigh << 32) | single.SizeLow)) { m.GameFiles = 1; m.GameKind = GameKindOf(System.IO.Path.GetFileName(path)); }
                 m.Latest = new DateTime(Math.Max(Ticks(single.WrittenLow, single.WrittenHigh), Ticks(single.CreatedLow, single.CreatedHigh)), DateTimeKind.Utc);
                 return m;
             }
@@ -1395,7 +1397,8 @@ function New-CCPlan([object[]]$Items, [string]$MoverPath) {
     $plan = [pscustomobject]@{
         Id = $id; Created = (Get-Date).ToUniversalTime().ToString('o'); Expires = (Get-Date).AddHours(1).ToUniversalTime().ToString('o')
         Items = @($kept | ForEach-Object {
-            $row = [ordered]@{ Path = $_.Path; Name = $_.Name; Answer = $_.Answer; Bytes = $_.Bytes; SharedBytes = $_.SharedBytes; Latest = $(if ($_.Latest) { $_.Latest.ToString('o') } else { $null }) }
+            # Rule tells the mover which places are caches a tool owns, which it doesn't look through for game files.
+            $row = [ordered]@{ Path = $_.Path; Name = $_.Name; Answer = $_.Answer; Rule = $_.Rule; Bytes = $_.Bytes; SharedBytes = $_.SharedBytes; Latest = $(if ($_.Latest) { $_.Latest.ToString('o') } else { $null }) }
             # Old files inside a busy folder are listed now, so the list matches what has sat untouched 3 days by this moment.
             if ($_.Rule -eq 'temp-old') {
                 $old = [ContextCleaner.Disk]::FindOld($_.Path, (Get-CCOldCutoff $_.Path), 20000)

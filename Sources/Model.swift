@@ -852,14 +852,18 @@ struct FolderRow: Identifiable {
     /// What each shorter untouched time would add to the list: total and the part that loses nothing. Cached like the list.
     struct WindowTotal: Equatable { let hours: Int; let bytes: Int64; let lossless: Int64 }
     private var windowCache: (key: String, value: [WindowTotal]) = ("", [])
-    var shorterWindows: [WindowTotal] {
+    /// atLeastGiB follows Free Up Space's size filter, so what a shorter time adds matches what the list would show.
+    func shorterWindows(atLeastGiB: Int) -> [WindowTotal] {
         let bucket = Int(Date().timeIntervalSince1970 / 600)
-        let key = "\(recordsVersion)|\(preferencesVersion)|\(discoveryVersion)|\(quietHours)|\(bucket)|\(trashedSinceScan.count)|\(vanished.count)"
+        let key = "\(recordsVersion)|\(preferencesVersion)|\(discoveryVersion)|\(quietHours)|\(bucket)|\(trashedSinceScan.count)|\(vanished.count)|\(atLeastGiB)"
+        let minimum = Int64(atLeastGiB) << 30
+        func sized(_ list: [Suggestion]) -> [Suggestion] { list.filter { $0.bytes >= minimum } }
         if windowCache.key == key { return windowCache.value }
-        let current = suggestionList.reduce(Int64(0)) { $0 + $1.bytes }
-        let currentLossless = suggestionList.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes }
+        let now = sized(suggestionList)
+        let current = now.reduce(Int64(0)) { $0 + $1.bytes }
+        let currentLossless = now.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes }
         let value = [168, 24].filter { $0 < quietHours }.map { hours -> WindowTotal in
-            let list = computeSuggestions(quietHours: hours)
+            let list = sized(computeSuggestions(quietHours: hours))
             return WindowTotal(hours: hours, bytes: list.reduce(Int64(0)) { $0 + $1.bytes } - current, lossless: list.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes } - currentLossless)
         }.filter { $0.bytes >= 1 << 30 }
         windowCache = (key, value)

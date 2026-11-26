@@ -427,7 +427,7 @@ struct UpdateNotice: View {
                     Button("Restart Now") { updater.restartNow() }.controlSize(.small)
                     if let page = updater.release?.page { Link("What's New", destination: page).font(.caption) }
                 }
-                Text("Or it installs when you quit.").font(.caption2).foregroundStyle(.secondary)
+                if updater.enabled { Text("Or it installs when you quit.").font(.caption2).foregroundStyle(.secondary) }
             }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
         }
     }

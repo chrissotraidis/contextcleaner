@@ -516,9 +516,10 @@ let gameFileKinds: Set<String> = [".iso", ".rvz", ".wbfs", ".gcm", ".gcz", ".cis
                                   ".z64", ".n64", ".v64", ".sfc", ".smc", ".gba", ".nds", ".3ds", ".cia", ".nes", ".gb", ".gbc", ".gen", ".sms",
                                   ".pce", ".32x", ".ws", ".wsc", ".ngp", ".pbp", ".mpq", ".wad", ".grp"]
 let discImageKinds: Set<String> = [".iso", ".rvz", ".wbfs", ".gcm", ".gcz", ".ciso", ".cso", ".chd", ".cue", ".wux", ".wud"]
-/// Real ROMs and game data are 100 KiB or more each; smaller files with these endings are something else (a Unity
-/// project's .gbc files, generated .gen files). A .cue sheet is small text by nature and always counts.
-let gameFileMinimum: Int64 = 100 << 10
+/// The smallest real cartridge ROM is 32 KiB; smaller files with these endings are something else (a Unity project's
+/// 15 KB .gbc files). Not higher: a scan counts identical copies once, which can halve a folder's average. A .cue sheet
+/// is small text by nature and always counts.
+let gameFileMinimum: Int64 = 32 << 10
 func countsAsGameFile(_ kind: String, averageBytes: Int64) -> Bool { gameFileKinds.contains(kind) && (kind == ".cue" || averageBytes >= gameFileMinimum) }
 /// Game files a scan saw in a folder, as a phrase: "4 disc images (.iso), 4.07 GiB". Nil when there are none.
 func gameFiles(_ m: FolderMeasurement) -> String? {
@@ -1428,16 +1429,19 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
             // In a folder holding game files, any item may be the one holding them: never ticked for you.
             // A game file itself is never offered.
             if games, let dot = child.name.lastIndex(of: "."), dot != child.name.startIndex, gameFileKinds.contains(child.name[dot...].lowercased()) { continue }
-            let backup = looksIrreplaceable(child.name) || (itemize && irreplaceable) || games
+            // Only a folder can hold game files inside it; a plain file beside them can't.
+            var childStat = stat()
+            let mayHoldGames = games && (lstat(child.path, &childStat) != 0 || (childStat.st_mode & S_IFMT) == S_IFDIR)
+            let backup = looksIrreplaceable(child.name) || (itemize && irreplaceable) || mayHoldGames
             // macOS itself clears temporary items nothing has used for 3 days.
             let oldTemporary = temporary && !backup && child.modifiedAt.map { now.timeIntervalSince($0) >= 3 * 86400 } == true
             // Inside a scratch or work folder, an item named like build output (DerivedData-…) is rebuilt by building.
             let buildLike = !rebuildable && !temporary && !backup && looksLikeBuildOutput(child.name)
             // In a folder Codex made in your home folder, everything inside is a task's leftovers.
             let codexMade = m.profile.associatedApp == codexHomeApp
-            let label = games ? "May hold game files" : backup ? "Looks like a backup" : temporary ? "Temporary item" : buildLike ? "Old build inside" : codexMade ? "Left by a Codex task" : !rebuildable ? "Old item inside" : [.packageCache, .installCache].contains(m.profile.category) ? "Old download inside" : "Old build inside"
+            let label = mayHoldGames ? "May hold game files" : backup ? "Looks like a backup" : temporary ? "Temporary item" : buildLike ? "Old build inside" : codexMade ? "Left by a Codex task" : !rebuildable ? "Old item inside" : [.packageCache, .installCache].contains(m.profile.category) ? "Old download inside" : "Old build inside"
             let cost: Verdict = oldTemporary ? .safe : (rebuildable || buildLike) && !backup ? .rebuild : .check
-            let means = games ? "The folder it's in holds game files. Just before a command is copied, this item is looked through and left out if it holds any."
+            let means = mayHoldGames ? "The folder it's in holds game files. Just before a command is copied, this item is looked through and left out if it holds any."
                 : backup ? "Its name says it's a backup or save, so it may be the only copy."
                 : oldTemporary ? "A work file in your temporary folder that nothing has used for days. Nothing keeps these."
                 : temporary ? "A work file in your temporary folder. Nothing keeps these, but something may still be using it."

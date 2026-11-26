@@ -826,6 +826,17 @@ import Foundation
         check(!holdsGameFiles(withTypes(item("/Users/x/GitHub/daggerpad/Library", .workspace, gib), [(".gbc", 30_000)])) && holdsGameFiles(withTypes(item("/Users/x/GitHub/a/work", .workspace, gib), [(".cue", 2_000)])),
               "a folder of tiny .gbc files isn't game data; a .cue sheet is, whatever its size")
         check(gameDataInside(walk + "/plain", limit: 1) == .unchecked, "a folder too big to look through in time is reported as unchecked, so it's left out")
+        // A second look: only folders are flagged as possibly holding game files, and 32 KiB ROMs count.
+        make("mixed/run/a.txt", file: true); make("mixed/notes.txt", file: true)
+        var besideGames = item(walk + "/mixed", .workspace, 3 * gib); besideGames.latestModifiedAt = sixtyDaysAgo
+        besideGames = withTypes(besideGames, [(".iso", 2 * gib)], children: [ChildSummary(name: "run", directory: true, identity: "a", bytes: 600 << 20, modifiedAt: sixtyDaysAgo),
+                                                                ChildSummary(name: "notes.txt", directory: false, identity: "b", bytes: 300 << 20, modifiedAt: sixtyDaysAgo)])
+        let mixedOffered = suggestions([besideGames], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
+        let runWhy = mixedOffered.first { (x: Suggestion) in x.name == "run" }?.why ?? ""
+        let notesWhy = mixedOffered.first { (x: Suggestion) in x.name == "notes.txt" }?.why ?? "missing"
+        check(runWhy.hasPrefix("May hold game files") && !notesWhy.hasPrefix("May hold game files") && notesWhy != "missing",
+              "beside game files, a folder is flagged as possibly holding them and a plain file isn't")
+        check(countsAsGameFile(".gb", averageBytes: 32 << 10) && !countsAsGameFile(".gb", averageBytes: 20_000), "a 32 KiB Game Boy ROM counts; smaller files with ROM endings don't")
         // Folders macOS keeps private need Full Disk Access; the scan result says that instead of "couldn't be read".
         var privateItem = item("/fixture/private-cache", .installCache, nil, .inaccessible); privateItem.diagnostic = "Operation not permitted"
         check(scanOutcome(record("private", [cache, privateItem]), grew: 0) == "Scanned 1 folder · 1 need Full Disk Access"

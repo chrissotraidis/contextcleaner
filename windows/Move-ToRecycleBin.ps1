@@ -52,7 +52,7 @@ $running = Get-CCRunning
 $moved = @(); $notMoved = @(); $gone = @(); $movedBytes = [long]0
 foreach ($entry in $items) {
     $path = [string]$entry.Path
-    $item = [pscustomobject]@{ Path = $path; Latest = (ConvertTo-CCUtc $entry.Latest) }
+    $item = [pscustomobject]@{ Path = $path; Latest = (ConvertTo-CCUtc $entry.Latest); Rule = $(if ($entry.PSObject.Properties['Rule']) { [string]$entry.Rule } else { $null }) }
     if (-not (Test-Path -LiteralPath $path)) { $gone += $path; Say ('Already gone: ' + $path); continue }
     if ($entry.PSObject.Properties['Paths'] -and $entry.Paths) {
         # Old files inside a busy folder. The folder must still be allowed; each file must still be inside it, reached

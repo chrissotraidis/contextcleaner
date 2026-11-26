@@ -254,6 +254,14 @@ $moveItem = [pscustomobject]@{ Path = "$g\rom"; Latest = [datetime]::UtcNow.AddD
 Check 'the mover leaves out an item holding game files; the window''s quick plan leaves the look to it' ((Test-CCStillOffered $moveItem $gs @()) -eq 'Holds 1 game file (.v64)' -and (Test-CCStillOffered $moveItem $gs @() -Quick) -ne 'Holds 1 game file (.v64)') ([string](Test-CCStillOffered $moveItem $gs @()))
 Check 'roms, isos and gamedata folders are kept like ref' ((@('roms', 'isos', 'gamedata') | Where-Object { $script:OriginalsNames -contains $_ }).Count -eq 3)
 
+# A second look: a game file on its own counts, small ROMs count, and the mover skips caches a tool owns.
+[IO.File]::WriteAllBytes("$g\Melee.iso", (New-Object byte[] (64KB)))
+$single = [ContextCleaner.Disk]::Measure("$g\Melee.iso", $null)
+Check 'a disc image on its own is counted as a game file' ($single.GameFiles -eq 1 -and $single.GameKind -eq '.iso')
+Check 'a 32 KB ROM counts' ([ContextCleaner.Disk]::IsGameFile('tetris.gb', 32KB) -and -not [ContextCleaner.Disk]::IsGameFile('tetris.gb', 20000))
+$cacheMove = [pscustomobject]@{ Path = "$g\rom"; Latest = [datetime]::UtcNow.AddDays(1); Rule = 'cache' }
+Check 'the mover doesn''t look through a cache a tool owns' ((Test-CCStillOffered $cacheMove $gs @()) -notlike 'Holds*' -and (Test-CCStillOffered $cacheMove $gs @()) -ne 'Too big to check for game files')
+
 # Updates.
 Check 'versions read and compare' (((ConvertTo-CCVersion 'v0.1.4') -join '.') -eq '0.1.4' -and (Test-CCNewer (ConvertTo-CCVersion '0.1.4') (ConvertTo-CCVersion '0.1.3')) -and -not (Test-CCNewer (ConvertTo-CCVersion '0.1.3') (ConvertTo-CCVersion '0.1.3')) -and $null -eq (ConvertTo-CCVersion 'v1.x'))
 function New-TestRelease([string]$Tag, [string[]]$Assets, [switch]$Draft) { [pscustomobject]@{ tag_name = $Tag; draft = [bool]$Draft; prerelease = $false; html_url = 'https://example.invalid/' + $Tag; assets = @($Assets | ForEach-Object { [pscustomobject]@{ name = $_; browser_download_url = 'https://example.invalid/' + $_ } }) } }

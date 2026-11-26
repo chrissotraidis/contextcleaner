@@ -813,7 +813,7 @@ struct StartPanel: View {
             }
             Text(explanation(active)).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             // What a shorter time adds, mostly builds from projects you used this month: one click to see it.
-            let shorter = model.shorterWindows
+            let shorter = model.shorterWindows(atLeastGiB: atLeast)
             if !shorter.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.down.forward.circle").foregroundStyle(Color.accentColor).accessibilityHidden(true)
@@ -838,9 +838,9 @@ struct StartPanel: View {
                 })) {
                     Text(selectable.isEmpty ? "Nothing to select" : "Select all \(selectable.count) shown").font(.callout)
                 }.toggleStyle(.checkbox).disabled(selectable.isEmpty)
-                    .help("Ticks every row shown except backups, which you tick yourself.")
+                    .help("Ticks every row shown except backups and items that may hold game files, which you tick yourself.")
                 if shown.contains(where: \.backup) {
-                    Text("skips \(shown.filter(\.backup).count) \(shown.filter(\.backup).count == 1 ? "backup" : "backups")").font(.caption).foregroundStyle(.secondary)
+                    Text("skips \(shown.filter(\.backup).count) you tick yourself").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 6)
                 if !chosen.isEmpty {
@@ -895,7 +895,7 @@ struct StartPanel: View {
             Toggle(kind, isOn: Binding(get: { ticked }, set: { on in
                 if on { model.selectedSuggestions.formUnion(selectable.map(\.path)) } else { model.selectedSuggestions.subtract(items.map(\.path)) }
             })).toggleStyle(.checkbox).labelsHidden().disabled(selectable.isEmpty)
-                .help(selectable.isEmpty ? "Backups are ticked one at a time" : "Ticks every \(kind.lowercased()) item here" + (selectable.count < items.count ? " except backups" : ""))
+                .help(selectable.isEmpty ? "Backups and items that may hold game files are ticked one at a time" : "Ticks every \(kind.lowercased()) item here" + (selectable.count < items.count ? " except backups and items that may hold game files" : ""))
             Text(kind).font(.callout.weight(.semibold)) + Text(some && !ticked ? "  some ticked" : "").font(.caption).foregroundColor(.secondary)
             Text(review == 0 ? "nothing lost" : review == items.count ? "review first" : "\(review) to review first").font(.caption)
                 .foregroundStyle(review == 0 ? Verdict.safe.tint : Verdict.check.tint)

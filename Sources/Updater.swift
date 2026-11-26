@@ -126,11 +126,11 @@ func signingTeam(_ app: URL) -> String? {
                 lastCheck = Date(); UserDefaults.standard.set(lastCheck, forKey: "lastUpdateCheck")
                 release = info
                 guard isNewer(info.version, than: current) else { state = .upToDate; return }
-                if let wasReady, wasReady == info.versionText, staged != nil { state = .ready(wasReady); return }
+                if let wasReady, wasReady == info.versionText, stagedStillThere { state = .ready(wasReady); return }
                 await download(info)
             } catch {
                 // A failed check doesn't lose an update that's already waiting.
-                if let wasReady, staged != nil { state = .ready(wasReady) }
+                if let wasReady, stagedStillThere { state = .ready(wasReady) }
                 else { state = .failed((error as? UpdateError)?.message ?? error.localizedDescription) }
             }
         }
@@ -139,7 +139,9 @@ func signingTeam(_ app: URL) -> String? {
         state = .downloading(info.versionText)
         do {
             let (file, _) = try await session.download(from: info.dmg)
-            let work = FileManager.default.temporaryDirectory.appendingPathComponent("ContextCleanerUpdate-" + UUID().uuidString)
+            // Kept in Context Cleaner's own folder: macOS empties temporary folders after a few days, and an update may
+            // wait longer than that for you to quit. Each update gets a new folder; earlier ones are left as they are.
+            let work = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Context Cleaner/updates/" + info.versionText + "-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
             let dmg = work.appendingPathComponent(info.dmg.lastPathComponent)
             try FileManager.default.moveItem(at: file, to: dmg)
@@ -171,14 +173,18 @@ func signingTeam(_ app: URL) -> String? {
         try await run("/usr/bin/ditto", [source.path, app.path])
         return app
     }
+    /// The downloaded app is still where it was put.
+    private var stagedStillThere: Bool { staged.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Contents/Info.plist").path) } ?? false }
     /// Replaces this app with the verified one after it quits, then opens it.
     func restartNow() { guard install(relaunch: true) else { return }; NSApp.terminate(nil) }
-    private func installOnQuit() { _ = install(relaunch: false) }
+    /// On quit only while updates are on: turning them off means nothing changes on its own.
+    private func installOnQuit() { if enabled { _ = install(relaunch: false) } }
     private var installing = false
     /// Hands the swap to a small script that waits for this app to quit: the new app goes in its place and the old one to
     /// the Trash, where Put Back works. Only when this app sits somewhere you can write to, such as /Applications.
     private func install(relaunch: Bool) -> Bool {
         guard !installing, let staged, case .ready = state else { return false }
+        guard stagedStillThere else { state = .failed("The downloaded update is gone; it will be downloaded again at the next check"); self.staged = nil; return false }
         let target = Bundle.main.bundleURL
         guard target.pathExtension == "app", !target.path.contains("/AppTranslocation/"),
               FileManager.default.isWritableFile(atPath: target.deletingLastPathComponent().path) else {

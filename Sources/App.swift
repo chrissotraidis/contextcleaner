@@ -31,7 +31,10 @@ struct MainView: View {
                 }
             }.navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
             .safeAreaInset(edge: .bottom) {
-                Label("Never deletes. You decide.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 8) {
+                    UpdateNotice()
+                    Label("Never deletes. You decide.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
+                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }
         } detail: {
             VStack(spacing: 0) {
@@ -320,7 +323,7 @@ struct MainView: View {
                             Text("\(group.paths.count) of these sit in \(app)'s folder, which macOS keeps private to that app").font(.callout.weight(.semibold))
                             Text("Only Full Disk Access lets Context Cleaner read their sizes. Nothing is wrong with them."
                                  + (bytes > 0 ? " When last read\(when.map { ", " + $0.formatted(date: .abbreviated, time: .omitted) } ?? ""), they held \(byteLabel(bytes)) in all." : "")
-                                 + (caches ? " Install caches are Safe to remove, since the next install to a device makes them again, so with access they join Free Up Space." : "")
+                                 + (caches ? " Install caches are Safe to remove, since the next install to a device makes them again, so with access they join Free Up Space. Your terminal needs Full Disk Access too, to move them." : "")
                                  + " Stop Checking These turns this place off; turn it back on in Settings › Coverage.")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
@@ -1231,7 +1234,10 @@ struct PolicyEditor: View {
 }
 @main struct ContextCleanerApp: App {
     @StateObject private var model = CleanerModel()
-    init() { keepReadsLocal() }
+    init() {
+        keepReadsLocal()
+        Task { @MainActor in Updater.shared.start() }
+    }
     var body: some Scene {
         WindowGroup("Context Cleaner") { MainView(model: model) }.defaultSize(width: 1480, height: 920)
             .commands {
@@ -1352,7 +1358,7 @@ struct TrashWatchStatus: View {
     /// "Left out 2: 1 changed since the scan, 1 open in an app."
     private var leftOutText: String {
         let groups = Dictionary(grouping: watch.leftOut.values, by: { $0 })
-        let parts = [LeftOut.changed, .open, .gone, .unsafe, .unchecked, .originals].compactMap { reason in groups[reason].map { "\($0.count) \(reason.rawValue.lowercased())" } }
+        let parts = [LeftOut.gameFiles, .originals, .tooBigToCheck, .changed, .open, .gone, .unsafe, .unchecked].compactMap { reason in groups[reason].map { "\($0.count) \(reason.rawValue.lowercased())" } }
         return "Left out \(watch.leftOut.count): " + parts.joined(separator: ", ") + "."
     }
 }

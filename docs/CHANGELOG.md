@@ -2,6 +2,16 @@
 
 What changed in each release. Each version's [validation record](validation) says what was checked, and on what.
 
+## 0.28.0
+
+Game files stay put, Context Cleaner keeps itself up to date, and every row says what it is.
+
+- **Game files are protected wherever they are.** Ref folders were safe since 0.26, but game data sits elsewhere too. Here, Melee disc images were in a worktree's `artifacts` folder, which Free Up Space offered as "Not in git", Zelda ROMs (`.v64`) in a `work` folder, and `.z64` files in a Codex task folder. A folder whose files include disc images or ROMs (`.iso`, `.rvz`, `.wbfs`, `.z64`, `.v64`, `.sfc`, `.gba`, `.nds`, `.cue`, `.chd`, `.mpq`, `.wad` and similar) now says "Holds game files" and is never offered whole. Items inside it are offered one by one, marked "May hold game files" and never ticked for you, and a game file itself is never offered. Just before any command is copied, every ticked item is walked again at any depth: one holding game files, or a folder named `ref`, `refs`, `reference`, `original`, `roms` or `isos`, is left out, and so is one too big to walk in time. `roms`, `isos` and `gamedata` folders in a project are now kept like `ref`.
+- **Updates on their own.** Once a day Context Cleaner asks GitHub for the latest release. A newer one is downloaded, checked against the release's SHA256SUMS.txt and its code signature (same developer as the app you have), and installed when you quit or choose Restart Now; the old version goes to the Trash. Settings › General › Updates shows what was found and turns it off. It's the app's only network use. From this version on, publishing a release on GitHub is how an update reaches you.
+- **"47 need Full Disk Access" instead of "47 couldn't be scanned".** Those 47 are iPhone install caches inside Apple's CoreDevice folder, which macOS lets only Full Disk Access read. Everywhere a count shows, folders macOS keeps private are counted apart, in orange, and the Couldn't Scan page says your terminal needs Full Disk Access too to move them.
+- **What a shorter time adds.** Free Up Space says what choosing 1 week or 1 day would add, and how much of that loses nothing, with one click to switch. Here 1 month hid most of the rebuildable build output in worktrees you used this month.
+- **Every row explains itself.** A chevron on each Free Up Space row opens why it's listed, what removing it costs, and what's inside it: the biggest items with sizes and dates, and the kinds of file that fill it. Game files inside are called out.
+
 ## 0.27.0 and Windows 0.1.3
 
 Finding more to remove, and saying what everything is.

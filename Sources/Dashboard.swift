@@ -467,7 +467,10 @@ struct StatusLine: View {
             link("\(overview.measuredBySize.count) folders", tint: .secondary) { model.showFolders(filter: .all) }
             if overview.pendingCount > 0 { dot; link("\(overview.pendingCount) not scanned yet", tint: .secondary) { model.showFolders(filter: .unscanned) } }
             if overview.growthCount > 0 { dot; link("\(overview.growthCount) growing", tint: .growing) { model.showFolders(filter: .growing) } }
-            if model.attentionCount > 0 { dot; link("\(model.attentionCount) couldn't be scanned", tint: .attention) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
+            // Folders macOS keeps private aren't errors: they need Full Disk Access, which the Couldn't Scan page explains.
+            let blocked = overview.blockedCount, broken = model.attentionCount - overview.blockedCount
+            if blocked > 0 { dot; link("\(blocked) need Full Disk Access", tint: .caution) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
+            if broken > 0 { dot; link("\(broken) couldn't be scanned", tint: .attention) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
             Spacer()
         }.font(.callout).lineLimit(1)
         if model.gitBlocked {
@@ -809,6 +812,21 @@ struct StartPanel: View {
                 Spacer(minLength: 0)
             }
             Text(explanation(active)).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            // What a shorter time adds, mostly builds from projects you used this month: one click to see it.
+            let shorter = model.shorterWindows
+            if !shorter.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.down.forward.circle").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                    ForEach(shorter, id: \.hours) { w in
+                        Button {
+                            model.quietHours = w.hours
+                        } label: {
+                            Text("Untouched for \(w.hours == 24 ? "1 day" : "1 week") adds \(byteLabel(w.bytes))" + (w.lossless >= 1 << 30 ? ", \(byteLabel(w.lossless)) of it nothing lost" : ""))
+                        }.buttonStyle(.link).help("Lists what has sat untouched for \(quietPhrase(w.hours)) or longer")
+                    }
+                    Spacer(minLength: 0)
+                }.font(.caption).monospacedDigit()
+            }
             if !model.projectsRead {
                 Label("Still asking git about your projects. Folders only on this Mac (Not in git) join the list when it's done.", systemImage: "hourglass")
                     .font(.caption).foregroundStyle(Color.caution)
@@ -839,7 +857,7 @@ struct StartPanel: View {
                         ForEach(group.items) { row($0, in: shown) }
                     }
                 }.padding(.trailing, 6)
-            }.frame(maxHeight: shown.isEmpty ? 76 : min(listHeight, CGFloat(shown.count) * 42 + CGFloat(byKind ? groups.count * 34 : 0) + 8))
+            }.frame(maxHeight: shown.isEmpty ? 76 : listHeight)
                 .overlay {
                     if shown.isEmpty && !everything.isEmpty {
                         if list.isEmpty {
@@ -925,10 +943,15 @@ private struct SuggestionRow: View {
     let suggestion: Suggestion
     let ticked: Bool
     let toggle: (Bool) -> Void
+    @State private var open = false
     var body: some View {
         let s = suggestion
+        VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 10) {
             Toggle(s.name, isOn: Binding(get: { ticked }, set: toggle)).toggleStyle(.checkbox).labelsHidden()
+            Button { withAnimation(.snappy(duration: 0.15)) { open.toggle() }; if open { model.peek(s.path) } } label: {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12, height: 30).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(open ? "Hide details" : "Why it's listed, what comes back, and what's inside").accessibilityLabel(open ? "Hide details" : "Show details")
             RoundedRectangle(cornerRadius: 2).fill(s.cost.tint).frame(width: 4, height: 30).accessibilityHidden(true)
             Button { model.open(s.owner ?? s.path) } label: {
                 HStack(spacing: 10) {
@@ -944,9 +967,39 @@ private struct SuggestionRow: View {
                     Spacer(minLength: 8)
                     Text(byteLabel(s.bytes)).font(.callout).monospacedDigit()
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help(abbreviatedPath(s.path))
+            }.buttonStyle(.plain).help(abbreviatedPath(s.path) + (s.detail.map { "\n" + $0 } ?? ""))
         }.padding(.vertical, 2).frame(height: 40)
+        if open { details(s).padding(.leading, 62).padding(.bottom, 8) }
+        }
             .contextMenu { LocationActions(model: model, path: s.owner ?? s.path) }
+    }
+    /// Why it's listed and what's inside, read when the row opens.
+    @ViewBuilder private func details(_ s: Suggestion) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let detail = s.detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if let peek = model.peeks[s.path] {
+                if let games = peek.games {
+                    Label("Holds \(games). A Trash command leaves it out.", systemImage: "gamecontroller").font(.caption.weight(.semibold)).foregroundStyle(Color.caution)
+                }
+                if !peek.read { Text("Too big to look through quickly. Show it in Finder to see what's inside.").font(.caption).foregroundStyle(.secondary) }
+                ForEach(peek.children.prefix(5), id: \.name) { child in
+                    HStack(spacing: 6) {
+                        Image(systemName: child.directory ? "folder" : "doc").font(.caption).foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
+                        Text(child.name).font(.caption).lineLimit(1).truncationMode(.middle)
+                        Text(child.modifiedAt.map { "changed " + ageText($0) } ?? "").font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Text(byteLabel(child.bytes)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+                if peek.children.count > 5 { Text("and more inside").font(.caption).foregroundStyle(.secondary) }
+                if !peek.kinds.isEmpty {
+                    Text("Mostly " + peek.kinds.prefix(3).map { "\($0.kind) \(byteLabel($0.bytes))" }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            } else if model.peeking.contains(s.path) {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Looking inside…").font(.caption).foregroundStyle(.secondary) }
+            }
+            Button("Show in Finder", systemImage: "folder") { revealInFinder([s.path]) }.controlSize(.small)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 extension View {

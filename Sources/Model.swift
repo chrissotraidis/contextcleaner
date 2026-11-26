@@ -616,7 +616,9 @@ struct FolderRow: Identifiable {
     }
     var latest: [FolderMeasurement] { refreshDerived(); return derived.latest }
     /// Everything the Overview needs, computed once per change of records or preferences.
-    struct OverviewSnapshot { var groups: [StorageGroup] = []; var total: Int64 = 0; var measuredBySize: [FolderMeasurement] = []; var growthCount = 0; var watchingCount = 0; var attentionCount = 0; var pendingCount = 0; var safe: [FolderMeasurement] = []; var safeBytes: Int64 = 0 }
+    struct OverviewSnapshot { var groups: [StorageGroup] = []; var total: Int64 = 0; var measuredBySize: [FolderMeasurement] = []; var growthCount = 0; var watchingCount = 0; var attentionCount = 0; var pendingCount = 0; var safe: [FolderMeasurement] = []; var safeBytes: Int64 = 0
+        /// Of those that couldn't be scanned, the folders macOS keeps private: Full Disk Access reads them.
+        var blockedCount = 0 }
     private var overviewCache: (key: String, validUntil: Date, value: OverviewSnapshot) = ("", .distantPast, OverviewSnapshot())
     var overview: OverviewSnapshot {
         let key = derivedKey + "|\(preferencesVersion)|\(discoveryVersion)"
@@ -632,8 +634,11 @@ struct FolderRow: Identifiable {
             if delta > 0 && delta >= (policy.growthThresholdBytes ?? 0) && !policy.expected && (policy.reviewAfter ?? .distantPast) <= now { growthCount += 1 }
         }
         var attention = Set<String>()
+        var blocked = 0
         // Folders that are gone aren't a problem to fix; they simply leave the lists.
-        for item in current where !excluded(item.profile.path) && !gone.contains(item.profile.path) && [.inaccessible, .limited, .failed].contains(item.state) { attention.insert(item.profile.path) }
+        for item in current where !excluded(item.profile.path) && !gone.contains(item.profile.path) && [.inaccessible, .limited, .failed].contains(item.state) {
+            if attention.insert(item.profile.path).inserted && item.privacyBlocked { blocked += 1 }
+        }
         let known = Set(current.map { $0.profile.path })
         let pendingCount = discovery.profiles.filter { !known.contains($0.path) && !excluded($0.path) && !fileOnly.contains($0.path) }.count
         let watching = preferences.locations.filter { ($0.value.isWatched) && !excluded($0.key) }.count
@@ -641,7 +646,7 @@ struct FolderRow: Identifiable {
         let snapshot = OverviewSnapshot(groups: groups, total: groups.reduce(0) { $0 + $1.bytes },
                                         measuredBySize: measured.sorted { ($0.allocatedBytes ?? 0) > ($1.allocatedBytes ?? 0) },
                                         growthCount: growthCount, watchingCount: watching, attentionCount: attention.count,
-                                        pendingCount: pendingCount, safe: safe, safeBytes: uniqueAllocatedTotal(safe))
+                                        pendingCount: pendingCount, safe: safe, safeBytes: uniqueAllocatedTotal(safe), blockedCount: blocked)
         overviewCache = (key, nextReviewDeadline, snapshot)
         return snapshot
     }
@@ -828,6 +833,12 @@ struct FolderRow: Identifiable {
         let bucket = Int(Date().timeIntervalSince1970 / 600)
         let key = "\(recordsVersion)|\(preferencesVersion)|\(discoveryVersion)|\(quietHours)|\(bucket)|\(trashedSinceScan.count)|\(vanished.count)"
         if suggestionCache.key == key { return suggestionCache.value }
+        let value = computeSuggestions(quietHours: quietHours)
+        suggestionCache = (key, value)
+        return value
+    }
+    /// Free up space's list for one untouched time, the same way the list is built.
+    private func computeSuggestions(quietHours: Int) -> [Suggestion] {
         let items = baseMeasures().filter { !isExcluded($0.profile.path) }
         // Items you moved to the Trash leave the list at once, including old items inside folders, which no scan has seen go yet.
         // Whole folders follow the same rule as every Trash command; old items inside a folder are judged by the folder's rules.
@@ -836,10 +847,42 @@ struct FolderRow: Identifiable {
                                 itemized: Set(preferences.customRoots.map(normalized)).union(items.filter { $0.profile.associatedApp == codexHomeApp }.map(\.profile.path)))
             .filter { !trashedSinceScan.contains($0.path) && !vanished.contains($0.path) && ($0.owner != nil || byPath[$0.path].map(mayTrashWhole) ?? false)
                 && vmDisk(in: $0.path, disks: vmDisks) == nil }
-        suggestionCache = (key, value)
+        return value
+    }
+    /// What each shorter untouched time would add to the list: total and the part that loses nothing. Cached like the list.
+    struct WindowTotal: Equatable { let hours: Int; let bytes: Int64; let lossless: Int64 }
+    private var windowCache: (key: String, value: [WindowTotal]) = ("", [])
+    var shorterWindows: [WindowTotal] {
+        let bucket = Int(Date().timeIntervalSince1970 / 600)
+        let key = "\(recordsVersion)|\(preferencesVersion)|\(discoveryVersion)|\(quietHours)|\(bucket)|\(trashedSinceScan.count)|\(vanished.count)"
+        if windowCache.key == key { return windowCache.value }
+        let current = suggestionList.reduce(Int64(0)) { $0 + $1.bytes }
+        let currentLossless = suggestionList.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes }
+        let value = [168, 24].filter { $0 < quietHours }.map { hours -> WindowTotal in
+            let list = computeSuggestions(quietHours: hours)
+            return WindowTotal(hours: hours, bytes: list.reduce(Int64(0)) { $0 + $1.bytes } - current, lossless: list.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes } - currentLossless)
+        }.filter { $0.bytes >= 1 << 30 }
+        windowCache = (key, value)
         return value
     }
     /// Paths a Trash command moved since the last scan. Cleared when a scan is saved.
+    /// A quick look inside one Free Up Space item: what fills it, read when you open its row. Sizes and dates only.
+    struct Peek { let children: [ChildSummary]; let kinds: [FileTypeSummary]; let read: Bool; let games: String?; var at = Date() }
+    @Published private(set) var peeks: [String: Peek] = [:]
+    @Published private(set) var peeking: Set<String> = []
+    func peek(_ path: String) {
+        // A look is kept for ten minutes; after that, opening the row reads it again.
+        guard peeks[path].map({ Date().timeIntervalSince($0.at) >= 600 }) ?? true, !peeking.contains(path) else { return }
+        peeking.insert(path)
+        let prefs = preferences
+        DispatchQueue.global(qos: .userInitiated).async {
+            let profile = FolderProfile(path: path, name: (path as NSString).lastPathComponent, category: .unknown, project: nil, associatedApp: "", explanation: "", consequence: "", evidence: [])
+            let m = TreeMeasure.measure(profile, preferences: prefs, cancellation: Cancellation(), activity: [], activityAvailable: false, limits: ScanLimits(seconds: 20, entries: 2_000_000))
+            let peek = Peek(children: Array((m.contents?.children ?? []).prefix(6)), kinds: Array((m.contents?.fileTypes ?? []).prefix(4)),
+                            read: m.state == .measured, games: m.state == .measured ? gameFiles(m) : nil)
+            DispatchQueue.main.async { self.peeks[path] = peek; self.peeking.remove(path) }
+        }
+    }
     @Published private(set) var trashedSinceScan: Set<String> = []
     /// Suggestions that are no longer on disk, however they went: a Trash command, Finder, or a tool cleaning up.
     /// They leave the list at once, so a copy never offers what's already gone.
@@ -872,7 +915,9 @@ struct FolderRow: Identifiable {
         guard emulator || simulatorID(path) != nil || ![.virtualMachine, .simulator, .history, .appData, .model].contains(category), !path.hasSuffix("/CoreSimulator/Devices"),
               !isExcluded(path), !preferences.policy(path).isKept, !gone.contains(path),
               // A folder Codex made in your home folder is offered item by item; a command never moves a folder right in your home folder.
-              m.profile.associatedApp != codexHomeApp else { return false }
+              m.profile.associatedApp != codexHomeApp,
+              // Nor one holding game files: disc images and ROMs don't download again.
+              !holdsGameFiles(m) else { return false }
         if Coverage.entries.contains(where: { $0.path(home: home) == path }) && !cache.contains(category) { return false }
         return adviceFor(m).verdict != .keep
     }
@@ -953,6 +998,13 @@ struct FolderRow: Identifiable {
         let items = paths.filter(allowed).map { (path: $0, seen: simulatorID($0) != nil ? now : knownSeen[$0] ?? seenDate($0)) }
         // Worktrees offered because git had everything in them get the same git check again, in full.
         let cleanTrees = paths.filter { isWorktreeFolder($0) && worktrees[$0]?.keepsEverything == true }
+        // Every item is walked for game files and ref-style folders, at any depth, except caches tools own and simulators.
+        let byPath = Dictionary(latest.map { ($0.profile.path, $0) }, uniquingKeysWith: { a, _ in a })
+        let gameChecked = Set(paths.filter { path in
+            guard simulatorID(path) == nil else { return false }
+            let m = byPath[path] ?? byPath[(path as NSString).deletingLastPathComponent]
+            return !(m.map { [.packageCache, .installCache, .debugSymbols].contains($0.profile.category) || $0.profile.path.contains("/DerivedData") } ?? false)
+        })
         state.start(paths)
         DispatchQueue.global(qos: .userInitiated).async {
             let snapshot = ActivitySnapshot.capture()
@@ -961,6 +1013,18 @@ struct FolderRow: Identifiable {
             if !snapshot.available { for path in result.ready { result.leftOut[path] = .unchecked }; result.ready = [] }
             for path in refused { result.leftOut[path] = .unsafe }
             for path in originals { result.leftOut[path] = .originals }
+            // Disc images, ROMs or a ref folder anywhere inside: left out, however the item was ticked. One too big to walk
+            // in time is left out too, since what's in it can't be promised.
+            let walked = result.ready.filter { gameChecked.contains($0) }
+            let games = parallelMap(walked) { gameDataInside($0) }
+            for (index, path) in walked.enumerated() {
+                switch games[index] {
+                case .none: continue
+                case .found: result.leftOut[path] = .gameFiles
+                case .unchecked: result.leftOut[path] = .tooBigToCheck
+                }
+                result.ready.removeAll { $0 == path }
+            }
             // Projects offered as backed up must still be: git is asked again, in full.
             let projects = backedUp.filter { result.ready.contains($0) }
             let projectStates = parallelMap(projects, readRepoBackup)

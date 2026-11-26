@@ -784,6 +784,75 @@ import Foundation
         check(totals.count == 2 && totals[0].name == "Game" && totals[0].bytes == 13 * gib && totals[0].devices == ["iPad Air", "iPhone 18 Pro"], "an app's size is added up across every test device that has it, named by its app")
         let twins = simAppTotals(["d1": withDistinctNames([SimApp(bundle: "local.nightpad.shell", name: "NightPadShell", dataBytes: 4 * gib), SimApp(bundle: "com.x.nightpad", name: "NightPadShell", dataBytes: 4 * gib)])], deviceNames: [:])
         check(Set(twins.map(\.name)) == ["NightPadShell · local.nightpad.shell", "NightPadShell · com.x.nightpad"], "two apps with one name, such as an old and a new identifier, are told apart by their identifiers")
+        // 0.28: game files are protected wherever they are, not only in ref folders.
+        check(gameFilesPhrase([(".iso", 4)], bytes: nil) == "4 disc images (.iso)" && gameFilesPhrase([(".z64", 1)], bytes: gib) == "1 game ROM (.z64), 1 GiB"
+              && gameFilesPhrase([(".mpq", 7), (".iso", 1)], bytes: nil) == "8 game files (.mpq, .iso)", "game files are named by what they are: disc images, ROMs or game files")
+        func withTypes(_ m: FolderMeasurement, _ kinds: [(String, Int64)], children: [ChildSummary] = []) -> FolderMeasurement {
+            var m = m
+            m.contents = FolderContents(children: children, fileTypes: kinds.map { FileTypeSummary(kind: $0.0, files: 2, bytes: $0.1) }, listedChildren: children.count, retainedLimit: 512, omittedEntries: 0)
+            return m
+        }
+        let sixtyDaysAgo = Date().addingTimeInterval(-60 * 86400)
+        var artifacts = item("/Users/x/.codex/worktrees/meleepad-x/meleepad/artifacts", .workspace, 5 * gib); artifacts.latestModifiedAt = sixtyDaysAgo
+        artifacts = withTypes(artifacts, [(".iso", 4 * gib), (".log", 1 << 20)], children: [ChildSummary(name: "melee.iso", directory: false, identity: "1", bytes: 4 * gib, modifiedAt: sixtyDaysAgo),
+                                                                                         ChildSummary(name: "run-1", directory: true, identity: "2", bytes: gib, modifiedAt: sixtyDaysAgo)])
+        let artifactsAdvice = advice(for: artifacts, policy: LocationPolicy(), devices: [:])
+        check(holdsGameFiles(artifacts) && artifactsAdvice.verdict == .check && artifactsAdvice.short == "Holds game files" && artifactsAdvice.reason.hasPrefix("Holds 2 disc images (.iso)"),
+              "a folder holding disc images says so, and is never safe or rebuildable")
+        let cacheWithIso = withTypes(item("/Users/x/.npm/_cacache", .packageCache, gib), [(".iso", gib)])
+        check(!holdsGameFiles(cacheWithIso) && !holdsGameFiles(withTypes(item("/Users/x/GitHub/a/build", .buildOutput, gib), [(".bin", gib), (".zip", gib)])),
+              "caches tools own, and ambiguous kinds such as .bin and .zip, don't count as game files")
+        let offeredGames = suggestions([artifacts], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
+        check(offeredGames.count == 1 && offeredGames[0].name == "run-1" && offeredGames[0].backup && offeredGames[0].why.hasPrefix("May hold game files")
+              && offeredGames[0].detail?.contains("holds game files") == true,
+              "Free Up Space never offers a folder holding game files or a game file itself; other items inside are flagged and never ticked for you")
+        // Just before copying, every item is walked for game files and ref-style folders at any depth.
+        let walk = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("game-walk-" + UUID().uuidString).path
+        func make(_ relative: String, file: Bool = false) {
+            let path = walk + "/" + relative
+            if file {
+                try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: path, contents: Data(repeating: 1, count: relative.hasSuffix(".gbc") ? 15_000 : 200 << 10))
+            } else { try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true) }
+        }
+        make("rom/deep/inside/Zelda.V64", file: true); make("ref-nested/a/b/ref/x.txt", file: true); make("pkg/node_modules/lib/references/r.js", file: true)
+        make("plain/a.bin", file: true); make("plain/.git/refs/heads/main", file: true); make("single/game.iso", file: true)
+        make("unity/Library/cache/a.gbc", file: true); make("unity/Library/cache/b.gbc", file: true)
+        check(gameDataInside(walk + "/rom") == .found("1 game ROM (.v64)") && gameDataInside(walk + "/ref-nested") == .found("a ref folder")
+              && gameDataInside(walk + "/single/game.iso") == .found("1 disc image (.iso)") && gameDataInside(walk + "/single") == .found("1 disc image (.iso)"),
+              "the check before copying finds ROMs, disc images and ref folders at any depth, in any letter case")
+        check(gameDataInside(walk + "/pkg") == .none && gameDataInside(walk + "/plain") == .none && gameDataInside(walk + "/missing") == .none && gameDataInside(walk + "/unity") == .none,
+              "package folders, .git's refs, ambiguous files and tiny files with ROM endings don't block a command")
+        check(!holdsGameFiles(withTypes(item("/Users/x/GitHub/daggerpad/Library", .workspace, gib), [(".gbc", 30_000)])) && holdsGameFiles(withTypes(item("/Users/x/GitHub/a/work", .workspace, gib), [(".cue", 2_000)])),
+              "a folder of tiny .gbc files isn't game data; a .cue sheet is, whatever its size")
+        check(gameDataInside(walk + "/plain", limit: 1) == .unchecked, "a folder too big to look through in time is reported as unchecked, so it's left out")
+        // Folders macOS keeps private need Full Disk Access; the scan result says that instead of "couldn't be read".
+        var privateItem = item("/fixture/private-cache", .installCache, nil, .inaccessible); privateItem.diagnostic = "Operation not permitted"
+        check(scanOutcome(record("private", [cache, privateItem]), grew: 0) == "Scanned 1 folder · 1 need Full Disk Access"
+              && record("private", [cache, privateItem]).resultSummary == "1 folder scanned · 1 need Full Disk Access",
+              "folders macOS keeps private are reported as needing Full Disk Access, not as unreadable")
+        // Updates: versions, GitHub's answer, checksums and the swap script.
+        check(parseVersion("v0.28.0") == [0, 28, 0] && parseVersion("0.28") == [0, 28, 0] && parseVersion("windows-v0.1.3") == nil && parseVersion("v1.x") == nil,
+              "release tags read as versions; a Windows tag doesn't")
+        check(isNewer([0, 28, 0], than: [0, 27, 9]) && !isNewer([0, 27, 0], than: [0, 27, 0]) && !isNewer([0, 26, 9], than: [0, 27, 0]) && isNewer([1, 0, 0], than: [0, 99, 99]),
+              "newer is compared number by number")
+        func releaseJSON(_ tag: String, draft: Bool = false, assets: [String]) -> Data {
+            try! JSONSerialization.data(withJSONObject: ["tag_name": tag, "draft": draft, "prerelease": false, "html_url": "https://github.com/c/r/releases/tag/" + tag,
+                                                         "assets": assets.map { ["name": $0, "browser_download_url": "https://github.com/c/r/releases/download/" + tag + "/" + $0] }])
+        }
+        let release = parseRelease(releaseJSON("v0.28.0", assets: ["Context-Cleaner-0.28.0.dmg", "SHA256SUMS.txt", "Context-Cleaner-demo.mp4"]))
+        check(release?.versionText == "0.28.0" && release?.dmg.lastPathComponent == "Context-Cleaner-0.28.0.dmg" && release?.sums?.lastPathComponent == "SHA256SUMS.txt",
+              "the latest release gives its version, its DMG and its checksum list")
+        check(parseRelease(releaseJSON("v0.28.0", draft: true, assets: ["Context-Cleaner-0.28.0.dmg"])) == nil && parseRelease(releaseJSON("v0.28.0", assets: ["Other.dmg"])) == nil
+              && parseRelease(releaseJSON("windows-v0.1.3", assets: ["Context-Cleaner-0.1.3-windows.zip"])) == nil && parseRelease(Data("{}".utf8)) == nil,
+              "drafts, releases without the Mac DMG, Windows releases and nonsense are never offered")
+        let sha = String(repeating: "a", count: 64)
+        check(checksum(in: "\(sha)  Context-Cleaner-0.28.0.dmg\n", for: "Context-Cleaner-0.28.0.dmg") == sha && checksum(in: "\(sha) *Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == sha
+              && checksum(in: "abc  Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil && checksum(in: "\(sha)  other.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil,
+              "a checksum is read only for the file named, and only a full SHA-256")
+        let script = updateScript(pid: 99999, staged: "/tmp/it's new/Context Cleaner.app", target: "/Applications/Context Cleaner.app", relaunch: true)
+        check(shellEcho("/bin/sh", "sh -n -c " + shellQuoted(script) + " && echo ok").hasPrefix("ok") && script.contains("new='/tmp/it'\\''s new/Context Cleaner.app'"),
+              "the swap script is valid shell, with paths quoted so an apostrophe can't break it")
         print("SUCCESS: \(count) overview checks; only a temporary fixture is written.")
     }
 }

@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8E8E93"></a>
   <img alt="Knows Codex worktrees and scratch" src="https://img.shields.io/badge/Codex-worktrees%20%26%20scratch-5E5CE6">
   <img alt="Never deletes files" src="https://img.shields.io/badge/deletes%20files-never-30D158">
-  <img alt="No network access" src="https://img.shields.io/badge/network-none-30D158">
+  <img alt="Network: update checks only" src="https://img.shields.io/badge/network-update%20checks%20only-30D158">
   <img alt="Not notarized yet" src="https://img.shields.io/badge/notarized-not%20yet-FFD60A">
   <a href="https://discord.gg/xwHfUD2bxW"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white"></a>
 </p>
@@ -53,7 +53,7 @@ Coding agents, Xcode, simulators and package managers write a lot to disk and ne
 | 🟠 **Review first** | It may hold something that exists only there, such as files made by hand, a backup, or a folder git ignores (Not in git). Look inside first. |
 | ⚪ **Not for the Trash** | App libraries and chat history (manage them in their apps), and folders that take no space on this Mac, such as files kept only in iCloud. |
 
-Before copying, every item is checked again: anything gone, open in an app or changed since the scan is left out. A whole Codex worktree is offered only when git has everything in it, and that's checked again too. Backups are never ticked for you, and a command never moves a whole Downloads, `~/GitHub`, `~/Developer`, virtual machine or chat history.
+Before copying, every item is checked again: anything gone, open in an app or changed since the scan is left out. So is anything holding game files (disc images, ROMs) or a project's ref folder, at any depth. A whole Codex worktree is offered only when git has everything in it, and that's checked again too. Backups are never ticked for you, and a command never moves a whole Downloads, `~/GitHub`, `~/Developer`, virtual machine or chat history.
 
 <table>
   <tr>
@@ -123,7 +123,7 @@ APFS shares storage between copies of files (clones), and space only comes back 
 <details>
 <summary><b>Does it send my data anywhere?</b></summary>
 
-No. No network code, accounts or analytics. Scans, settings and History are files under `~/Library/Application Support/Context Cleaner`, never rewritten.
+No. No accounts or analytics, and nothing about your folders leaves your Mac. Scans, settings and History are files under `~/Library/Application Support/Context Cleaner`, never rewritten. The one network request is a daily check of GitHub's public release list for a newer Context Cleaner (Settings › General › Updates turns it off). A new version is downloaded only if it matches the release's checksum and is signed by the same developer, and it replaces the app when you quit or choose Restart Now; the old one goes to the Trash.
 </details>
 
 <details>

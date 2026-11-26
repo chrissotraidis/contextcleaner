@@ -1,6 +1,6 @@
 # Security
 
-Context Cleaner reads folder sizes and dates, and copies Terminal commands you run yourself. It never deletes, moves or changes your files, and it has no network code.
+Context Cleaner reads folder sizes and dates, and copies Terminal commands you run yourself. It never deletes, moves or changes your files. Its only network use is checking GitHub once a day for a newer version of itself, which you can turn off in Settings › General › Updates.
 
 ## What it's built to withstand
 
@@ -10,6 +10,8 @@ Context Cleaner reads folder sizes and dates, and copies Terminal commands you r
 | A file name that is really shell code, such as `$(…)` or a backtick | Every name in a copied command is single-quoted, so the shell reads it as text. This is tested in zsh and bash with quotes, `$(…)`, backticks, backslashes, `!`, newlines and globs |
 | Names with control or invisible characters, which could garble the terminal or hide what a command says | Never put in a command |
 | A link where a folder was | Never moved, at copy time or when the command runs. Finder would move what it points to |
+| A tampered or substituted update | An update is installed only if the DMG matches the release's SHA256SUMS.txt and the app inside passes a strict code-signature check with the same team ID as the app running now, and is a newer version. An ad-hoc signed copy never updates itself. The swap waits for the app to quit, keeps the old app until the new one is in place, and moves the old one to the Trash |
+| Deleting game files you can't download again | Folders holding disc images or ROMs (.iso, .rvz, .wbfs, .z64, .v64, .sfc, .gba, .nds, .cue, .chd, .mpq, .wad and similar) or a ref-style folder are never offered whole. Just before a command is copied, every item is walked again at any depth; one holding game files or a ref, refs, reference, original, roms or isos folder is left out, and so is one too big to walk in time |
 | A command pasted much later, from clipboard history | Checks the clock first and moves nothing after an hour |
 | A command that reaches too far | Only paths inside your home folder, your temporary folder, or Claude Code's scratchpads in /private/tmp (only when you own that folder, and never the folder itself). Never home itself, its top-level folders, a folder directly in ~/Library, keychains, iCloud Drive, `.ssh`, `.gnupg` or the Trash. Virtual machines, simulators, chat history and app libraries are never offered whole |
 | Something changed between the scan and the copy | Each item is checked again when you copy: anything gone, open in an app, or changed anywhere inside since the scan is left out. Items with no date from the scan count as changed. If open files can't be checked, nothing is copied. Clean worktrees, and projects from Everything else, get git's full test again |

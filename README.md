@@ -53,7 +53,7 @@ Coding agents, Xcode, simulators and package managers write a lot to disk and ne
 | 🟠 **Review first** | It may hold something that exists only there, such as files made by hand, a backup, or a folder git ignores (Not in git). Look inside first. |
 | ⚪ **Not for the Trash** | App libraries and chat history (manage them in their apps), and folders that take no space on this Mac, such as files kept only in iCloud. |
 
-Before copying, every item is checked again: anything gone, open in an app or changed since the scan is left out. So is anything holding game files (disc images, ROMs) or a project's ref folder, at any depth. A whole Codex worktree is offered only when git has everything in it, and that's checked again too. Backups are never ticked for you, and a command never moves a whole Downloads, `~/GitHub`, `~/Developer`, virtual machine or chat history.
+Before copying, every item is checked again: anything gone, open in an app or changed since the scan is left out. So is anything holding game files (disc images, ROMs) or a project's ref folder, at any depth. A folder's name alone doesn't count inside folders tools fill, such as `node_modules` or fetched dependencies, so build folders still go. A whole Codex worktree is offered only when git has everything in it, and that's checked again too. Backups are never ticked for you, and a command never moves a whole Downloads, `~/GitHub`, `~/Developer`, virtual machine or chat history.
 
 <table>
   <tr>
@@ -123,7 +123,7 @@ APFS shares storage between copies of files (clones), and space only comes back 
 <details>
 <summary><b>Does it send my data anywhere?</b></summary>
 
-No. No accounts or analytics, and nothing about your folders leaves your Mac. Scans, settings and History are files under `~/Library/Application Support/Context Cleaner`, never rewritten. The one network request is a daily check of GitHub's public release list for a newer Context Cleaner (Settings › General › Updates turns it off). A new version is downloaded only if it matches the release's checksum and is signed by the same developer, and it replaces the app when you quit or choose Restart Now; the old one goes to the Trash.
+No. No accounts or analytics, and nothing about your folders leaves your Mac. Scans, settings and History are files under `~/Library/Application Support/Context Cleaner`, never rewritten. The one network request is a daily check of GitHub's public release list for a newer Context Cleaner (Settings › General › Updates turns it off). A new version is kept and installed only if it matches the release's checksum and is signed by the same developer, and it replaces the app when you quit or choose Restart Now; the old one goes to the Trash.
 </details>
 
 <details>
@@ -145,7 +145,7 @@ No dependencies; needs Xcode on Apple silicon.
 ```sh
 git clone https://github.com/chrissotraidis/contextcleaner.git && cd contextcleaner
 bash build-version.sh /absolute/path/to/new-output      # app, DMG and SHA-256
-bash test-preserving.sh /absolute/path/to/new-tests     # 424 checks, fixtures only
+bash test-preserving.sh /absolute/path/to/new-tests     # 468 checks, fixtures only
 ```
 
 More: [changelog](docs/CHANGELOG.md) · [design notes](docs/DESIGN.md) · [validation records](docs/validation)

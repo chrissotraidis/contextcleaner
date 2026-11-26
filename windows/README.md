@@ -76,7 +76,8 @@ Move to Recycle Bin and a copied command run the same script, `Move-ToRecycleBin
 - does nothing if the command is over an hour old;
 - refuses to run if the Recycle Bin on the drive is set to delete files immediately;
 - checks every item again: anything gone, a link or junction (anywhere along its path), a program running from it, a worktree git no longer vouches for, or anything changed since the scan is left alone;
-- looks through every item, at any depth, for game files (disc images and ROMs such as .iso, .rvz, .wbfs, .z64, .v64, .sfc, .gba, .cue, .chd, .mpq, .wad, 32 KB or more) and folders named ref, refs, reference, original, roms or isos; an item holding any, or too big to look through in time, is left alone. A scan already marks such folders Review first, "Holds game files", and never offers them;
+- looks through every item, at any depth, for game files (disc images and ROMs such as .iso, .rvz, .wbfs, .z64, .v64, .sfc, .gba, .cue, .chd, .mpq, .wad, 32 KB or more) and folders named ref, refs, reference, original, roms or isos; an item holding any, or too big to look through in time, or with a folder inside that can't be read, is left alone. A ref-style name doesn't count inside folders tools fill (`node_modules`, `obj`, `_deps`, `vendor`, `tests`, `CMakeFiles`, a library's `docs\reference`), and a .cue sheet counts with a track (.bin, .img) beside it. A scan already marks such folders Review first, "Holds game files", and never offers them;
+- in a Temp folder something still writes to, moves only the old files it listed, and never the folder itself;
 - only moves things inside your home folder, your Temp folder or a project folder, and never your home folder itself, anything directly in it or in AppData except a known cache, a whole project, `Documents\Codex`, `.ssh`, OneDrive, chat history, or Context Cleaner and its data;
 - moves through the Windows Recycle Bin, with Windows' own warning if something is too big for it.
 
@@ -117,7 +118,7 @@ The tests use a throwaway data folder (`CONTEXT_CLEANER_DATA`) and fixtures in T
 |---|---|
 | `Context Cleaner.cmd` | Opens the app |
 | `ContextCleaner.ps1`, `ContextCleaner.xaml` | The window (WPF), the daily scan and the report |
-| `ContextCleaner.Core.ps1` | Places, measuring, answers, git checks and plans. Reads only. |
+| `ContextCleaner.Core.ps1` | Places, measuring, answers, git checks, plans and the update check. It only reads your folders. |
 | `Move-ToRecycleBin.ps1` | The command you run. The only file that moves anything, and only to the Recycle Bin. |
 
 Not on Windows yet: tags (notes are there), and the Mac-only places (Xcode, simulators, Parallels).

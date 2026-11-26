@@ -1430,18 +1430,20 @@ On $window 'Closing' {
 # ---------- Updates ----------
 # A background check, at most once a day: find a newer release, download it and check it. Nothing is installed until the
 # window closes or you choose Restart Now.
-$script:UpdateStage = $null; $script:UpdateVersion = $null; $script:UpdateError = $null; $script:UpdateWorker = $null; $script:UpdateLaunched = $false
+$script:UpdateStage = $null; $script:UpdateVersion = $null; $script:UpdateError = $null; $script:UpdateWorker = $null; $script:UpdateLaunched = $false; $script:UpdateAsked = $false
 function Get-UpdateStatus {
     if ($script:UpdateStage) { return 'Version ' + $script:UpdateVersion + ' is ready.' }
     if ($script:UpdateWorker) { return 'Checking for a newer version…' }
     if ($script:UpdateError) { return 'The last check didn''t finish: ' + $script:UpdateError }
     $last = ConvertTo-CCUtc $script:Settings.lastUpdateCheck
-    if (-not $script:Settings.autoUpdate) { return 'Off.' }
+    # Off, unless Check Now asked in this window: then it says what that found.
+    if (-not $script:Settings.autoUpdate -and -not $script:UpdateAsked) { return 'Off.' }
     if ($last) { return 'Up to date as of ' + $last.ToLocalTime().ToString('MMM d, h:mm tt') + '.' }
     'Not checked yet.'
 }
+# -Now is Check Now and turning updates on: it asks at once, and Check Now asks even while updates are off.
 function Start-UpdateCheck([switch]$Now) {
-    if ($script:UpdateWorker -or $script:UpdateStage -or -not $script:Settings.autoUpdate) { return }
+    if ($script:UpdateWorker -or $script:UpdateStage -or (-not $Now -and -not $script:Settings.autoUpdate)) { return }
     $last = ConvertTo-CCUtc $script:Settings.lastUpdateCheck
     if (-not $Now -and $last -and ([datetime]::UtcNow - $last).TotalHours -lt 20) { return }
     $script:UpdateSync = [hashtable]::Synchronized(@{ Done = $false; Stage = $null; Version = $null; Error = $null })
@@ -1464,10 +1466,11 @@ $script:UpdateTimer.add_Tick({
     $script:UpdateWorker.Dispose(); $script:UpdateWorker = $null
     $script:UpdateError = $script:UpdateSync.Error
     if ($script:UpdateError) { Write-CCLog ('update: ' + $script:UpdateError) }
-    else { $script:Settings = Get-CCSettings; $script:Settings.lastUpdateCheck = [datetime]::UtcNow.ToString('o'); Save-Settings }
+    else { $script:Settings = Get-CCSettings; $script:Settings.lastUpdateCheck = [datetime]::UtcNow.ToString('o'); Save-Settings; $script:UpdateAsked = $true }
     if ($script:UpdateSync.Stage) {
         $script:UpdateStage = $script:UpdateSync.Stage; $script:UpdateVersion = $script:UpdateSync.Version
-        Set-Message ('Context Cleaner ' + $script:UpdateVersion + ' is ready. It installs when you close the window.')
+        # With updates off nothing installs on its own, so the message doesn't say it will.
+        Set-Message ('Context Cleaner ' + $script:UpdateVersion + ' is ready. ' + $(if ($script:Settings.autoUpdate) { 'It installs when you close the window.' } else { 'Choose Restart Now to install it.' }))
         $ui.MessageUpdate.Visibility = 'Visible'
     }
     if ($ui.PageSettings.Visibility -eq 'Visible') { Show-Settings }

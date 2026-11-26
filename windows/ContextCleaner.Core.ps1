@@ -129,24 +129,66 @@ namespace ContextCleaner {
             string kind = name.Substring(dot).ToLowerInvariant();
             return GameKinds.Contains(kind) ? kind : null;
         }
+        // A .cue sheet is small text: it counts with a disc's track beside it (CountGame), never by this test alone.
         public static bool IsGameFile(string name, long size) {
             string kind = GameKindOf(name);
-            return kind != null && (kind == ".cue" || size >= 32 * 1024);
+            return kind != null && kind != ".cue" && size >= 32 * 1024;
+        }
+        static bool IsTrack(string name) { return name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".img", StringComparison.OrdinalIgnoreCase); }
+        // One file in a folder: true for a game file; a .cue sheet and a disc's track (.bin or .img, 32 KiB or more) are
+        // counted for the folder instead, and the sheets count once the folder is read if a track sat beside them.
+        // On their own, tracks are ambiguous and sheets come as test files with audio libraries.
+        static bool CountGame(string name, long size, ref long cues, ref long tracks) {
+            if (name.EndsWith(".cue", StringComparison.OrdinalIgnoreCase)) { cues++; return false; }
+            if (IsTrack(name)) { if (size >= 32 * 1024) tracks++; return false; }
+            return IsGameFile(name, size);
+        }
+        // A file on its own: a .cue sheet with a track beside it, or a track with a .cue sheet beside it.
+        static bool DiscPair(string path) {
+            string leaf = System.IO.Path.GetFileName(path);
+            bool cue = leaf.EndsWith(".cue", StringComparison.OrdinalIgnoreCase);
+            if (!cue && !IsTrack(leaf)) return false;
+            try {
+                foreach (string other in System.IO.Directory.EnumerateFiles(System.IO.Path.GetDirectoryName(path))) {
+                    if (cue ? IsTrack(other) : other.EndsWith(".cue", StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            } catch { }
+            return false;
         }
         public static bool IsOriginalsName(string name) { return OriginalsNames.Contains(name); }
-        // Package folders use ref-style names, and git keeps its own refs; neither is a project's files.
-        static bool InPackages(string full) { return full.IndexOf("\\node_modules\\", StringComparison.OrdinalIgnoreCase) >= 0 || full.IndexOf("\\.git\\", StringComparison.OrdinalIgnoreCase) >= 0; }
+        // Folders tools fill with other people's code: packages, fetched and vendored dependencies, build machinery,
+        // tests and agent skills, and git's own folder. They use ref-style names for their own things (.NET's
+        // obj\...\ref, CMakeFiles, a test suite's reference output), so inside them a folder's name says nothing.
+        // Game files inside them still count. As on the Mac.
+        static readonly HashSet<string> PackageNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            ".git", "node_modules", "site-packages", "_deps", "deps", "CMakeFiles", "third_party", "third-party", "thirdparty", "3rdparty",
+            "vendor", "external", "externals", "extern", "contrib", "test", "tests", "obj", "pods", "skills" };
+        // full is the path of a folder with a ref-style name: true when it sits in or under a package folder, or is
+        // docs\reference, the reference manual that ships with a library.
+        public static bool InPackages(string full) {
+            string[] parts = full.Split('\\');
+            for (int i = 0; i < parts.Length - 1; i++) { if (PackageNames.Contains(parts[i])) return true; }
+            if (parts.Length < 2) return false;
+            string leaf = parts[parts.Length - 1], parent = parts[parts.Length - 2];
+            return (leaf.Equals("reference", StringComparison.OrdinalIgnoreCase) || leaf.Equals("references", StringComparison.OrdinalIgnoreCase))
+                && (parent.Equals("docs", StringComparison.OrdinalIgnoreCase) || parent.Equals("doc", StringComparison.OrdinalIgnoreCase));
+        }
 
         // Looks through a folder, at any depth, for game files or a ref-style folder, just before something is moved.
         // Returns null when there are none, "unchecked" when it was too big to look through in time, or what it found.
-        // Links, junctions and .git aren't followed; inside node_modules, ref-style names don't count.
+        // Links, junctions and .git aren't followed; in or under a package folder, ref-style names don't count. A .cue
+        // sheet counts with a track beside it. A folder inside that can't be read leaves it unchecked.
         public static string FindGameData(string path, long maxEntries, int milliseconds) {
             uint rootAttributes = GetFileAttributesW(Long(path));
             if (rootAttributes == 0xFFFFFFFF) return null;
             string leaf = System.IO.Path.GetFileName(path.TrimEnd('\\'));
-            if ((rootAttributes & Directory) == 0) return GameKindOf(leaf) != null ? "a game file (" + GameKindOf(leaf) + ")" : null;
+            if ((rootAttributes & Directory) == 0) {
+                string own = GameKindOf(leaf);
+                if (own == null || own == ".cue") return DiscPair(path) ? "a game file (.cue)" : null;
+                return "a game file (" + own + ")";
+            }
             if ((rootAttributes & Reparse) != 0) return null;
-            if (IsOriginalsName(leaf)) return "a " + leaf + " folder";
+            if (IsOriginalsName(leaf) && !InPackages(path.TrimEnd('\\'))) return "a " + leaf + " folder";
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var stack = new Stack<string>(); stack.Push(path.TrimEnd('\\'));
             long entries = 0, games = 0; string kind = null;
@@ -154,7 +196,9 @@ namespace ContextCleaner {
                 string dir = stack.Pop();
                 FindData data;
                 IntPtr handle = FindFirstFileExW(Long(dir) + @"\*", 1, out data, 0, IntPtr.Zero, 2);
-                if (handle == Invalid) continue;
+                // Gone meanwhile is nothing to check; still there but unreadable means what's in it can't be promised.
+                if (handle == Invalid) { if (GetFileAttributesW(Long(dir)) == 0xFFFFFFFF) continue; return games > 0 ? games + " game files (" + kind + ")" : "unchecked"; }
+                long cues = 0, tracks = 0;
                 try {
                     do {
                         string name = data.Name;
@@ -166,11 +210,12 @@ namespace ContextCleaner {
                             if ((a & Reparse) != 0 || name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
                             if (IsOriginalsName(name) && !InPackages(full)) return "a " + name + " folder";
                             stack.Push(full);
-                        } else if ((a & CloudOnly) == 0 && IsGameFile(name, ((long)data.SizeHigh << 32) | data.SizeLow)) {
+                        } else if ((a & CloudOnly) == 0 && CountGame(name, ((long)data.SizeHigh << 32) | data.SizeLow, ref cues, ref tracks)) {
                             games++; if (kind == null) kind = GameKindOf(name);
                         }
                     } while (FindNextFileW(handle, out data));
                 } finally { FindClose(handle); }
+                if (cues > 0 && tracks > 0) { games += cues; if (kind == null) kind = ".cue"; }
             }
             return games > 0 ? games + (games == 1 ? " game file (" : " game files (") + kind + ")" : null;
         }
@@ -191,6 +236,7 @@ namespace ContextCleaner {
                 m.Files = 1;
                 // A disc image or ROM on its own, such as one in Downloads, counts like one inside a folder.
                 if (IsGameFile(System.IO.Path.GetFileName(path), ((long)single.SizeHigh << 32) | single.SizeLow)) { m.GameFiles = 1; m.GameKind = GameKindOf(System.IO.Path.GetFileName(path)); }
+                else if (DiscPair(path)) { m.GameFiles = 1; m.GameKind = ".cue"; }
                 m.Latest = new DateTime(Math.Max(Ticks(single.WrittenLow, single.WrittenHigh), Ticks(single.CreatedLow, single.CreatedHigh)), DateTimeKind.Utc);
                 return m;
             }
@@ -206,6 +252,7 @@ namespace ContextCleaner {
                 // FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH
                 IntPtr handle = FindFirstFileExW(Long(dir) + @"\*", 1, out data, 0, IntPtr.Zero, 2);
                 if (handle == Invalid) { m.Unreadable++; continue; }
+                long cues = 0, tracks = 0;
                 try {
                     do {
                         string name = data.Name;
@@ -226,12 +273,13 @@ namespace ContextCleaner {
                             long size = OnDisk(full, a, ((long)data.SizeHigh << 32) | data.SizeLow);
                             if (size >= LinkCheckMinimum && Links(full) > 1) m.SharedBytes += size; else m.Bytes += size;
                             m.Files++;
-                            if (IsGameFile(name, ((long)data.SizeHigh << 32) | data.SizeLow)) { m.GameFiles++; if (m.GameKind == null) m.GameKind = GameKindOf(name); }
+                            if (CountGame(name, ((long)data.SizeHigh << 32) | data.SizeLow, ref cues, ref tracks)) { m.GameFiles++; if (m.GameKind == null) m.GameKind = GameKindOf(name); }
                             if (changed > latest) latest = changed;
                             Interlocked.Increment(ref FilesRead);
                         }
                     } while (FindNextFileW(handle, out data));
                 } finally { FindClose(handle); }
+                if (cues > 0 && tracks > 0) { m.GameFiles += cues; if (m.GameKind == null) m.GameKind = ".cue"; }
             }
             if (latest > 0) m.Latest = new DateTime(latest, DateTimeKind.Utc);
             return m;
@@ -281,7 +329,7 @@ namespace ContextCleaner {
             FindData data;
             IntPtr handle = FindFirstFileExW(Long(dir) + @"\*", 1, out data, 0, IntPtr.Zero, 2);
             if (handle == Invalid) { Interlocked.Increment(ref m.Unreadable); return; }
-            long bytes = 0, shared = 0, files = 0, cloud = 0, newest = 0, games = 0, refs = 0; string kind = null;
+            long bytes = 0, shared = 0, files = 0, cloud = 0, newest = 0, games = 0, refs = 0, cues = 0, tracks = 0; string kind = null;
             try {
                 do {
                     string name = data.Name;
@@ -303,11 +351,12 @@ namespace ContextCleaner {
                         long size = OnDisk(full, a, ((long)data.SizeHigh << 32) | data.SizeLow);
                         if (size >= LinkCheckMinimum && Links(full) > 1) shared += size; else bytes += size;
                         files++;
-                        if (IsGameFile(name, ((long)data.SizeHigh << 32) | data.SizeLow)) { games++; if (kind == null) kind = GameKindOf(name); }
+                        if (CountGame(name, ((long)data.SizeHigh << 32) | data.SizeLow, ref cues, ref tracks)) { games++; if (kind == null) kind = GameKindOf(name); }
                         if (changed > newest) newest = changed;
                     }
                 } while (FindNextFileW(handle, out data));
             } finally { FindClose(handle); }
+            if (cues > 0 && tracks > 0) { games += cues; if (kind == null) kind = ".cue"; }
             if (bytes != 0) Interlocked.Add(ref m.Bytes, bytes);
             if (shared != 0) Interlocked.Add(ref m.SharedBytes, shared);
             if (files != 0) { Interlocked.Add(ref m.Files, files); Interlocked.Add(ref FilesRead, files); }
@@ -1400,10 +1449,21 @@ function Test-CCStillOffered($Item, $Settings, $Running, [switch]$Quick) {
 function New-CCPlan([object[]]$Items, [string]$MoverPath) {
     $settings = Get-CCSettings
     $running = Get-CCRunning
-    $kept = @(); $left = @()
+    $kept = @(); $left = @(); $rows = @()
     foreach ($item in $Items) {
         $why = Test-CCStillOffered $item $settings $running -Quick
-        if ($why) { $left += [pscustomobject]@{ Path = $item.Path; Name = $item.Name; Why = $why } } else { $kept += $item }
+        # Rule tells the mover which places are caches a tool owns, which it doesn't look through for game files.
+        $row = [ordered]@{ Path = $item.Path; Name = $item.Name; Answer = $item.Answer; Rule = $item.Rule; Bytes = $item.Bytes; SharedBytes = $item.SharedBytes; Latest = $(if ($item.Latest) { $item.Latest.ToString('o') } else { $null }) }
+        # Old files inside a busy folder are listed now, so the list matches what has sat untouched 3 days by this moment.
+        if (-not $why -and $item.Rule -eq 'temp-old') {
+            $old = [ContextCleaner.Disk]::FindOld($item.Path, (Get-CCOldCutoff $item.Path), 20000)
+            # A disc image or ROM left in the temporary folder isn't one of the old files that move.
+            $row.Paths = [string[]]@($old.Paths.ToArray() | Where-Object { -not [ContextCleaner.Disk]::GameKindOf([IO.Path]::GetFileName($_)) }); $row.Bytes = $old.Bytes
+            $row.Latest = $(if ($old.Latest) { $old.Latest.ToString('o') } else { $null })
+            # The folder itself is in use and stays. With no old files left in it, such as after they were moved, there is nothing to move.
+            if (-not $row.Paths) { $why = 'No old files left to move' }
+        }
+        if ($why) { $left += [pscustomobject]@{ Path = $item.Path; Name = $item.Name; Why = $why } } else { $kept += $item; $rows += [pscustomobject]$row }
     }
     if (-not $kept) { return [pscustomobject]@{ Command = $null; Count = 0; Bytes = 0; LeftOut = $left } }
     $id = (Get-Date).ToString('yyyyMMdd-HHmmss')
@@ -1411,18 +1471,7 @@ function New-CCPlan([object[]]$Items, [string]$MoverPath) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $plan = [pscustomobject]@{
         Id = $id; Created = (Get-Date).ToUniversalTime().ToString('o'); Expires = (Get-Date).AddHours(1).ToUniversalTime().ToString('o')
-        Items = @($kept | ForEach-Object {
-            # Rule tells the mover which places are caches a tool owns, which it doesn't look through for game files.
-            $row = [ordered]@{ Path = $_.Path; Name = $_.Name; Answer = $_.Answer; Rule = $_.Rule; Bytes = $_.Bytes; SharedBytes = $_.SharedBytes; Latest = $(if ($_.Latest) { $_.Latest.ToString('o') } else { $null }) }
-            # Old files inside a busy folder are listed now, so the list matches what has sat untouched 3 days by this moment.
-            if ($_.Rule -eq 'temp-old') {
-                $old = [ContextCleaner.Disk]::FindOld($_.Path, (Get-CCOldCutoff $_.Path), 20000)
-                # A disc image or ROM left in the temporary folder isn't one of the old files that move.
-                $row.Paths = [string[]]@($old.Paths.ToArray() | Where-Object { -not [ContextCleaner.Disk]::GameKindOf([IO.Path]::GetFileName($_)) }); $row.Bytes = $old.Bytes
-                $row.Latest = $(if ($old.Latest) { $old.Latest.ToString('o') } else { $null })
-            }
-            [pscustomobject]$row
-        })
+        Items = @($rows)
     }
     $file = Join-Path $dir ('plan-' + $id + '.json')
     [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $plan -Depth 4), [Text.UTF8Encoding]::new($false))

@@ -243,7 +243,7 @@ Check 'a Steam game says when it was last played and offers Uninstall in Steam' 
 Check 'a copied command quotes paths so PowerShell expands nothing' ((ConvertTo-CCQuoted 'C:\a$b\it''s') -eq '''C:\a$b\it''''s''')
 
 # 0.1.5: game files are protected wherever they are, as on the Mac.
-Check 'game files are known by type and size' ([ContextCleaner.Disk]::IsGameFile('Melee.ISO', 2GB) -and [ContextCleaner.Disk]::IsGameFile('a.cue', 900) -and -not [ContextCleaner.Disk]::IsGameFile('cache.gbc', 15000) -and -not [ContextCleaner.Disk]::IsGameFile('a.bin', 2GB))
+Check 'game files are known by type and size' ([ContextCleaner.Disk]::IsGameFile('Melee.ISO', 2GB) -and -not [ContextCleaner.Disk]::IsGameFile('a.cue', 900) -and -not [ContextCleaner.Disk]::IsGameFile('cache.gbc', 15000) -and -not [ContextCleaner.Disk]::IsGameFile('a.bin', 2GB))
 $g = Join-Path $work 'games'
 foreach ($d in 'rom\deep\inside', 'refnest\a\b\ref', 'pkg\node_modules\lib\references', 'plain\.git\refs\heads', 'unity\Library') { New-Item -ItemType Directory -Force -Path (Join-Path $g $d) | Out-Null }
 [IO.File]::WriteAllBytes("$g\rom\deep\inside\Zelda.V64", (New-Object byte[] (200KB)))
@@ -271,6 +271,30 @@ Check 'a disc image on its own is counted as a game file' ($single.GameFiles -eq
 Check 'a 32 KB ROM counts' ([ContextCleaner.Disk]::IsGameFile('tetris.gb', 32KB) -and -not [ContextCleaner.Disk]::IsGameFile('tetris.gb', 20000))
 $cacheMove = [pscustomobject]@{ Path = "$g\rom"; Latest = [datetime]::UtcNow.AddDays(1); Rule = 'cache' }
 Check 'the mover doesn''t look through a cache a tool owns' ((Test-CCStillOffered $cacheMove $gs @()) -notlike 'Holds*' -and (Test-CCStillOffered $cacheMove $gs @()) -ne 'Too big to check for game files')
+
+# A fourth look. Folders tools fill use ref-style names for their own things; game files in them still count.
+foreach ($d in 'proj\node_modules\pkg\references', 'cxx\arm64\_deps\freetype-src\docs\reference', 'dotnet\obj\Release\net8.0\ref', 'bundled\libs\freetype\docs\reference', 'skill\.claude\skills\pdf\references',
+    'emu\tests\roms', 'emu3\docs\artifacts\ref', 'flac\test\cuesheets', 'ps1\disc', 'fw') { New-Item -ItemType Directory -Force -Path (Join-Path $g $d) | Out-Null }
+[IO.File]::WriteAllBytes("$g\emu\tests\roms\Zelda.z64", (New-Object byte[] (200KB)))
+foreach ($f in 'flac\test\cuesheets\a.cue', 'flac\test\cuesheets\b.cue', 'ps1\disc\Game.cue') { [IO.File]::WriteAllBytes("$g\$f", (New-Object byte[] 300)) }
+foreach ($f in 'flac\CMakeDetermineCompilerABI_C.bin', 'ps1\disc\Game (Track 1).bin', 'fw\firmware.bin') { [IO.File]::WriteAllBytes("$g\$f", (New-Object byte[] (200KB))) }
+function Look([string]$Inside) { [ContextCleaner.Disk]::FindGameData("$g\$Inside", 1000000, 20000) }
+$flagged = @('proj\node_modules', 'proj\node_modules\pkg', 'cxx', 'dotnet', 'dotnet\obj', 'bundled', 'skill' | Where-Object { Look $_ })
+Check 'a ticked node_modules, fetched dependencies, .NET''s obj\ref, a library''s docs\reference and a skill''s references aren''t a project''s ref folder' (-not $flagged) ($flagged -join ', ')
+Check 'a ROM inside a tests folder still counts, and so does a ref folder under docs that isn''t the reference manual' ((Look 'emu') -eq '1 game file (.z64)' -and (Look 'emu3') -eq 'a ref folder') ((Look 'emu') + ' / ' + (Look 'emu3'))
+$noise = [ContextCleaner.Disk]::MeasureAll([string[]]@("$g\dotnet", "$g\cxx", "$g\emu3", "$g\flac", "$g\ps1"), [string[]]@())
+Check 'a scan doesn''t count those as ref folders either' ($noise[0].RefFolders -eq 0 -and $noise[1].RefFolders -eq 0 -and $noise[2].RefFolders -eq 1 -and ([ContextCleaner.Disk]::Measure("$g\dotnet", $null)).RefFolders -eq 0) ('' + $noise[0].RefFolders + '/' + $noise[1].RefFolders + '/' + $noise[2].RefFolders)
+Check 'a .cue sheet counts with a track beside it, the track counts too, and sheets with no disc don''t' ($null -eq (Look 'flac') -and (Look 'ps1') -eq '1 game file (.cue)' -and (Look 'ps1\disc\Game (Track 1).bin') -eq 'a game file (.cue)' -and (Look 'ps1\disc\Game.cue') -eq 'a game file (.cue)' -and $null -eq (Look 'fw\firmware.bin') -and $null -eq (Look 'flac\test\cuesheets\a.cue')) ((Look 'flac') + ' / ' + (Look 'ps1'))
+Check 'a scan counts a disc by its sheet and track, in a folder or as a file on its own' ($noise[3].GameFiles -eq 0 -and $noise[4].GameFiles -eq 1 -and $noise[4].GameKind -eq '.cue' -and ([ContextCleaner.Disk]::Measure("$g\ps1", $null)).GameFiles -eq 1 -and ([ContextCleaner.Disk]::Measure("$g\ps1\disc\Game (Track 1).bin", $null)).GameFiles -eq 1 -and ([ContextCleaner.Disk]::Measure("$g\fw\firmware.bin", $null)).GameFiles -eq 0) ('' + $noise[3].GameFiles + '/' + $noise[4].GameFiles)
+# A busy temporary folder whose old files are gone, such as after they were moved, is never moved whole.
+$emptied = New-Object ContextCleaner.Item
+$emptied.Path = $busy; $emptied.Name = 'busy'; $emptied.Rule = 'temp-old'; $emptied.Answer = 'Safe to remove'; $emptied.Bytes = 200MB; $emptied.Latest = [datetime]::UtcNow.AddDays(-5)
+$emptyPlan = New-CCPlan @($emptied) $mover
+Check 'a busy folder with no old files left gets no command' (-not $emptyPlan.Command -and @($emptyPlan.LeftOut).Count -eq 1 -and $emptyPlan.LeftOut[0].Why -eq 'No old files left to move') ([string]$emptyPlan.Command)
+$hand = [pscustomobject]@{ Path = $busy; Name = 'busy'; Answer = 'Safe to remove'; Rule = 'temp-old'; Bytes = 0; SharedBytes = 0; Latest = $null; Paths = [string[]]@() }
+[IO.File]::WriteAllText($planFile, (ConvertTo-Json -Depth 4 -InputObject ([pscustomobject]@{ Id = 'emptied'; Expires = [datetime]::UtcNow.AddHours(1).ToString('o'); Items = @($hand) })))
+$emptiedOut = & $ps -NoProfile -ExecutionPolicy Bypass -File $mover -Plan $planFile -Yes | Out-String
+Check 'the mover never moves a busy folder whole, even from a plan that lists no files' ((Test-Path "$busy\new.etl") -and $emptiedOut -match 'NOT moved: .*busy \(no old files left to move\)') $emptiedOut
 
 # Updates.
 Check 'versions read and compare' (((ConvertTo-CCVersion 'v0.1.4') -join '.') -eq '0.1.4' -and (Test-CCNewer (ConvertTo-CCVersion '0.1.4') (ConvertTo-CCVersion '0.1.3')) -and -not (Test-CCNewer (ConvertTo-CCVersion '0.1.3') (ConvertTo-CCVersion '0.1.3')) -and $null -eq (ConvertTo-CCVersion 'v1.x'))

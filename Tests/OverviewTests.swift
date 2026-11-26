@@ -914,7 +914,8 @@ import Foundation
               "from a list of releases the newest Mac release with a checksum list is picked; one without a checksum list is never offered")
         let sha = String(repeating: "a", count: 64)
         check(checksum(in: "\(sha)  Context-Cleaner-0.28.0.dmg\n", for: "Context-Cleaner-0.28.0.dmg") == sha && checksum(in: "\(sha) *Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == sha
-              && checksum(in: "abc  Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil && checksum(in: "\(sha)  other.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil,
+              && checksum(in: "abc  Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil && checksum(in: "\(sha)  other.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil
+              && checksum(in: String(repeating: "/", count: 64) + "  Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil,
               "a checksum is read only for the file named, and only a full SHA-256")
         let script = updateScript(pid: 99999, staged: "/tmp/it's new/Context Cleaner.app", target: "/Applications/Context Cleaner.app", build: "70", relaunch: true)
         check(shellEcho("/bin/sh", "sh -n -c " + shellQuoted(script) + " && echo ok").hasPrefix("ok") && script.contains("new='/tmp/it'\\''s new/Context Cleaner.app'"),

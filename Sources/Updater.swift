@@ -57,7 +57,7 @@ func checksum(in sums: String, for name: String) -> String? {
         let parts = line.split(separator: " ", omittingEmptySubsequences: true)
         guard parts.count >= 2 else { continue }
         let file = parts.last!.hasPrefix("*") ? String(parts.last!.dropFirst()) : String(parts.last!)
-        if file == name, parts[0].count == 64 { return parts[0].lowercased() }
+        if file == name, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit) { return parts[0].lowercased() }
     }
     return nil
 }
@@ -155,19 +155,23 @@ func appVersion(_ app: URL) -> [Int]? {
             }
         }
     }
-    /// A copy of this version that an earlier run downloaded and checked, if it's still whole: signed by this app's
-    /// team, unchanged since, and newer than this app. Checked again here, since anything may have happened to it.
-    private func checkedEarlier(_ info: ReleaseInfo, team: String) -> URL? {
-        let folders = ((try? FileManager.default.contentsOfDirectory(atPath: updatesFolder.path)) ?? []).filter { $0.hasPrefix(info.versionText + "-") }.sorted()
+    /// A copy of this very download that an earlier run kept, if it's still whole: signed by this app's team, unchanged
+    /// since, and the release's version. Kept folders are named for the version and the DMG's checksum, so a copy of
+    /// another build of the same version is never taken for this one. Checked again here, since it has sat on disk.
+    private func checkedEarlier(_ mark: String, _ info: ReleaseInfo, team: String) -> URL? {
+        let folders = ((try? FileManager.default.contentsOfDirectory(atPath: updatesFolder.path)) ?? []).filter { $0.hasPrefix(mark + "-") }.sorted()
         return folders.map { updatesFolder.appendingPathComponent($0).appendingPathComponent("Context Cleaner.app") }
-            .first { signingTeam($0) == team && appVersion($0).map { isNewer($0, than: current) } == true }
+            .first { signingTeam($0) == team && appVersion($0) == info.version }
     }
     /// waiting is an earlier version that's already downloaded and checked: it stays ready if this download fails.
     private func download(_ info: ReleaseInfo, waiting: String?) async {
         do {
             guard let team = signingTeam(Bundle.main.bundleURL) else { throw UpdateError("This copy of Context Cleaner isn't signed by a developer, so updates can't be checked; download them from GitHub") }
+            let (sums, _) = try await session.data(from: info.sums)
+            guard let expected = checksum(in: String(decoding: sums, as: UTF8.self), for: info.dmg.lastPathComponent) else { throw UpdateError("The release's checksum list doesn't name its DMG") }
             // Downloaded and checked before, by this run or an earlier one: nothing is downloaded twice.
-            if let earlier = checkedEarlier(info, team: team) { staged = earlier; state = .ready(info.versionText); return }
+            let mark = info.versionText + "-" + expected.prefix(12)
+            if let earlier = checkedEarlier(mark, info, team: team) { staged = earlier; state = .ready(info.versionText); return }
             state = .downloading(info.versionText)
             // Everything is checked in the temporary folder, which macOS empties itself. Only an app that passed every
             // check is kept, so a download that fails leaves nothing behind in Context Cleaner's folder.
@@ -176,14 +180,12 @@ func appVersion(_ app: URL) -> [Int]? {
             let (file, _) = try await session.download(from: info.dmg)
             let dmg = scratch.appendingPathComponent(info.dmg.lastPathComponent)
             try FileManager.default.moveItem(at: file, to: dmg)
-            let (sums, _) = try await session.data(from: info.sums)
-            guard let expected = checksum(in: String(decoding: sums, as: UTF8.self), for: info.dmg.lastPathComponent) else { throw UpdateError("The release's checksum list doesn't name its DMG") }
             guard try await sha256(dmg) == expected else { throw UpdateError("The download doesn't match the release's checksum") }
             let app = try await unpack(dmg, into: scratch)
             guard signingTeam(app) == team else { throw UpdateError("The download isn't signed by the same developer as this app") }
-            guard let version = appVersion(app), isNewer(version, than: current) else { throw UpdateError("The download isn't a newer version") }
+            guard appVersion(app) == info.version else { throw UpdateError("The download isn't the version its release says") }
             // Each update gets a new folder; earlier ones are left as they are.
-            let keep = updatesFolder.appendingPathComponent(info.versionText + "-" + UUID().uuidString)
+            let keep = updatesFolder.appendingPathComponent(mark + "-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: keep, withIntermediateDirectories: true)
             let kept = keep.appendingPathComponent("Context Cleaner.app")
             try FileManager.default.moveItem(at: app, to: kept)

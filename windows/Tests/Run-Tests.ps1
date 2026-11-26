@@ -232,6 +232,64 @@ Resolve-CCAnswer $gm ([pscustomobject]@{ Rule = 'game'; Repo = $null; LookInside
 Check 'a Steam game says when it was last played and offers Uninstall in Steam' ($gm.Reason -like 'Last played *' -and $gm.Action -eq 'steam-uninstall:620') ($gm.Reason + ' / ' + $gm.Action)
 Check 'a copied command quotes paths so PowerShell expands nothing' ((ConvertTo-CCQuoted 'C:\a$b\it''s') -eq '''C:\a$b\it''''s''')
 
+# 0.1.4: game files are protected wherever they are, as on the Mac.
+Check 'game files are known by type and size' ([ContextCleaner.Disk]::IsGameFile('Melee.ISO', 2GB) -and [ContextCleaner.Disk]::IsGameFile('a.cue', 900) -and -not [ContextCleaner.Disk]::IsGameFile('cache.gbc', 15000) -and -not [ContextCleaner.Disk]::IsGameFile('a.bin', 2GB))
+$g = Join-Path $work 'games'
+foreach ($d in 'rom\deep\inside', 'refnest\a\b\ref', 'pkg\node_modules\lib\references', 'plain\.git\refs\heads', 'unity\Library') { New-Item -ItemType Directory -Force -Path (Join-Path $g $d) | Out-Null }
+[IO.File]::WriteAllBytes("$g\rom\deep\inside\Zelda.V64", (New-Object byte[] (200KB)))
+[IO.File]::WriteAllBytes("$g\plain\a.bin", (New-Object byte[] (200KB)))
+[IO.File]::WriteAllBytes("$g\unity\Library\a.gbc", (New-Object byte[] 15000))
+[IO.File]::WriteAllBytes("$g\pkg\node_modules\lib\references\r.js", (New-Object byte[] 10))
+Check 'the look before moving finds ROMs and ref folders at any depth' ([ContextCleaner.Disk]::FindGameData("$g\rom", 1000000, 20000) -eq '1 game file (.v64)' -and [ContextCleaner.Disk]::FindGameData("$g\refnest", 1000000, 20000) -eq 'a ref folder') ([ContextCleaner.Disk]::FindGameData("$g\rom", 1000000, 20000))
+Check 'package folders, git refs, ambiguous and tiny files are not game data' ($null -eq [ContextCleaner.Disk]::FindGameData("$g\pkg", 1000000, 20000) -and $null -eq [ContextCleaner.Disk]::FindGameData("$g\plain", 1000000, 20000) -and $null -eq [ContextCleaner.Disk]::FindGameData("$g\unity", 1000000, 20000))
+Check 'a folder too big to look through in time is unchecked' ([ContextCleaner.Disk]::FindGameData("$g\plain", 1, 20000) -eq 'unchecked')
+$gm = [ContextCleaner.Disk]::Measure("$g\rom", $null); $gp = [ContextCleaner.Disk]::Measure("$g\plain", $null)
+$ga = [ContextCleaner.Disk]::MeasureAll([string[]]@("$g\rom", "$g\refnest", "$g\plain"), [string[]]@())
+Check 'a scan counts game files and ref folders, but not git''s refs' ($gm.GameFiles -eq 1 -and $gm.GameKind -eq '.v64' -and $gp.GameFiles -eq 0 -and $gp.RefFolders -eq 0 -and $ga[0].GameFiles -eq 1 -and $ga[1].RefFolders -eq 1 -and $ga[2].RefFolders -eq 0) ('measure ' + $gm.GameFiles + '/' + $gp.RefFolders + ', all ' + $ga[0].GameFiles + '/' + $ga[1].RefFolders + '/' + $ga[2].RefFolders)
+$gi = New-TestItem 'codex-task' 60 "$g\rom"; Resolve-CCAnswer $gi (& $place 'codex-task') $null $null; $gi.GameFiles = 1; $gi.GameKind = '.v64'; Set-CCGameAnswer $gi
+$gc = New-TestItem 'cache' 60 "$g\rom"; Resolve-CCAnswer $gc (& $place 'cache') $null $null; $gc.GameFiles = 1; Set-CCGameAnswer $gc
+Check 'a folder holding game files is Review first and never offered; a cache isn''t judged by them' ($gi.Answer -eq 'Review first' -and $gi.Reason -eq 'Holds game files' -and (Test-CCHoldsGameData $gi) -and $gc.Answer -eq 'Safe to remove' -and -not (Test-CCHoldsGameData $gc)) ($gi.Reason + ' / ' + $gc.Answer)
+$gs = [pscustomobject]@{ projectRoots = @(); tracked = @(); ignored = @(); scanningOff = @(); watched = @(); coverageOff = @() }
+$moveItem = [pscustomobject]@{ Path = "$g\rom"; Latest = [datetime]::UtcNow.AddDays(1); Rule = $null }
+Check 'the mover leaves out an item holding game files; the window''s quick plan leaves the look to it' ((Test-CCStillOffered $moveItem $gs @()) -eq 'Holds 1 game file (.v64)' -and (Test-CCStillOffered $moveItem $gs @() -Quick) -ne 'Holds 1 game file (.v64)') ([string](Test-CCStillOffered $moveItem $gs @()))
+Check 'roms, isos and gamedata folders are kept like ref' ((@('roms', 'isos', 'gamedata') | Where-Object { $script:OriginalsNames -contains $_ }).Count -eq 3)
+
+# Updates.
+Check 'versions read and compare' (((ConvertTo-CCVersion 'v0.1.4') -join '.') -eq '0.1.4' -and (Test-CCNewer (ConvertTo-CCVersion '0.1.4') (ConvertTo-CCVersion '0.1.3')) -and -not (Test-CCNewer (ConvertTo-CCVersion '0.1.3') (ConvertTo-CCVersion '0.1.3')) -and $null -eq (ConvertTo-CCVersion 'v1.x'))
+function New-TestRelease([string]$Tag, [string[]]$Assets, [switch]$Draft) { [pscustomobject]@{ tag_name = $Tag; draft = [bool]$Draft; prerelease = $false; html_url = 'https://example.invalid/' + $Tag; assets = @($Assets | ForEach-Object { [pscustomobject]@{ name = $_; browser_download_url = 'https://example.invalid/' + $_ } }) } }
+$releases = @((New-TestRelease 'v0.28.0' @('Context-Cleaner-0.28.0.dmg', 'SHA256SUMS.txt')), (New-TestRelease 'windows-v0.2.0' @('Context-Cleaner-0.2.0-windows.zip', 'SHA256SUMS.txt') -Draft),
+    (New-TestRelease 'windows-v0.1.9' @('Context-Cleaner-0.1.9-windows.zip')), (New-TestRelease 'windows-v0.1.5' @('Context-Cleaner-0.1.5-windows.zip', 'Context-Cleaner-0.1.5-windows.zip.sha256')),
+    (New-TestRelease 'windows-v0.1.2' @('Context-Cleaner-0.1.2-windows.zip', 'SHA256SUMS.txt')))
+$picked = Select-CCWindowsRelease $releases '0.1.3'
+Check 'the newest Windows release with its zip and checksum is picked; drafts, Mac releases and ones without a checksum are not' ($picked.Version -eq '0.1.5' -and $picked.ZipName -eq 'Context-Cleaner-0.1.5-windows.zip') ([string]$picked.Version)
+Check 'nothing newer means no update' ($null -eq (Select-CCWindowsRelease $releases '0.1.5'))
+$sha = 'a' * 64
+Check 'a checksum is read only for the file named' ((Get-CCSha256For ($sha + '  x.zip') 'x.zip') -eq $sha -and (Get-CCSha256For ($sha + ' *x.zip') 'x.zip') -eq $sha -and $null -eq (Get-CCSha256For ('abc  x.zip') 'x.zip') -and $null -eq (Get-CCSha256For ($sha + '  y.zip') 'x.zip'))
+# A whole update from a local release: download, checksum, unpack, then the swap once a process has ended.
+$u = Join-Path $work 'update'; $old = Join-Path $u 'installed'; $newApp = Join-Path $u 'build\Context Cleaner 9.9.9'
+New-Item -ItemType Directory -Force -Path $old, $newApp | Out-Null
+Set-Content -LiteralPath (Join-Path $old 'a.txt') -Value 'old'; Set-Content -LiteralPath (Join-Path $old 'ContextCleaner.Core.ps1') -Value "`$script:CCVersion = '0.1.3'"
+Set-Content -LiteralPath (Join-Path $newApp 'a.txt') -Value 'new'; Set-Content -LiteralPath (Join-Path $newApp 'ContextCleaner.ps1') -Value '#'
+Set-Content -LiteralPath (Join-Path $newApp 'ContextCleaner.Core.ps1') -Value "`$script:CCVersion = '9.9.9'"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipPath = Join-Path $u 'Context-Cleaner-9.9.9-windows.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($newApp, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $true)
+Set-Content -LiteralPath (Join-Path $u 'SHA256SUMS.txt') -Value ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower() + '  Context-Cleaner-9.9.9-windows.zip')
+Set-Content -LiteralPath (Join-Path $u 'bad.txt') -Value ($sha + '  Context-Cleaner-9.9.9-windows.zip')
+$fileUrl = { param($p) ([Uri]$p).AbsoluteUri }
+$feed = @([pscustomobject]@{ tag_name = 'windows-v9.9.9'; draft = $false; prerelease = $false; html_url = 'https://example.invalid'; assets = @([pscustomobject]@{ name = 'Context-Cleaner-9.9.9-windows.zip'; browser_download_url = (& $fileUrl $zipPath) }, [pscustomobject]@{ name = 'SHA256SUMS.txt'; browser_download_url = (& $fileUrl (Join-Path $u 'SHA256SUMS.txt')) }) })
+[IO.File]::WriteAllText((Join-Path $u 'feed.json'), (ConvertTo-Json -InputObject $feed -Depth 4))
+$env:CC_UPDATE_FEED = & $fileUrl (Join-Path $u 'feed.json')
+$found = Find-CCUpdate
+$bad = [pscustomobject]@{ Version = '9.9.9'; ZipName = 'Context-Cleaner-9.9.9-windows.zip'; Zip = (& $fileUrl $zipPath); Sums = (& $fileUrl (Join-Path $u 'bad.txt')) }
+$refused = $null; try { Save-CCUpdate $bad | Out-Null } catch { $refused = $_.Exception.Message }
+Check 'a download that doesn''t match its checksum is refused' ($refused -like '*checksum*') ([string]$refused)
+$staged = Save-CCUpdate $found
+$ended = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c exit' -PassThru -WindowStyle Hidden; $ended.WaitForExit()
+$run = Start-Process -FilePath (Get-CCPowerShell) -ArgumentList (Get-CCInstallArguments $ended.Id $staged $old -KeepBackup) -PassThru -Wait -WindowStyle Hidden
+Check 'an update is found, checked, unpacked and swapped in once the app has closed' ($found.Version -eq '9.9.9' -and $run.ExitCode -eq 0 -and (Get-Content -LiteralPath (Join-Path $old 'a.txt')) -eq 'new' -and ((Get-Content -LiteralPath (Join-Path $old 'ContextCleaner.Core.ps1')) -match '9\.9\.9')) ('exit ' + $run.ExitCode + ', a.txt ' + (Get-Content -LiteralPath (Join-Path $old 'a.txt')))
+$env:CC_UPDATE_FEED = $null
+
 # Clean up: the fixture that went to the Recycle Bin, then everything else this run made.
 $shell = New-Object -ComObject Shell.Application
 foreach ($item in @($shell.Namespace(10).Items() | Where-Object { $from = [string]$_.ExtendedProperty('System.Recycle.DeletedFrom'); $from -eq $mv -or $from.StartsWith($mv + '\') })) {

@@ -114,6 +114,8 @@ func signingTeam(_ app: URL) -> String? {
     /// Asks GitHub now. A newer release is downloaded and checked right away.
     func check() {
         switch state { case .checking, .downloading: return; default: break }
+        // A version already downloaded and checked stays ready; asking again never downloads it twice.
+        let wasReady: String? = { if case .ready(let v) = state { return v }; return nil }()
         state = .checking
         let feed = feed
         Task {
@@ -124,10 +126,12 @@ func signingTeam(_ app: URL) -> String? {
                 lastCheck = Date(); UserDefaults.standard.set(lastCheck, forKey: "lastUpdateCheck")
                 release = info
                 guard isNewer(info.version, than: current) else { state = .upToDate; return }
-                if case .ready(let v) = state, v == info.versionText { return }
+                if let wasReady, wasReady == info.versionText, staged != nil { state = .ready(wasReady); return }
                 await download(info)
             } catch {
-                state = .failed((error as? UpdateError)?.message ?? error.localizedDescription)
+                // A failed check doesn't lose an update that's already waiting.
+                if let wasReady, staged != nil { state = .ready(wasReady) }
+                else { state = .failed((error as? UpdateError)?.message ?? error.localizedDescription) }
             }
         }
     }

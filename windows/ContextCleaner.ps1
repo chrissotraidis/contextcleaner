@@ -419,8 +419,8 @@ function Show-Overview {
 
 # ---------- Free Up Space ----------
 function Get-AgeDays { [int]$script:Settings.untouchedDays }
-function Get-FreeCandidates {
-    $days = Get-AgeDays
+function Get-FreeCandidates([int]$Days = -1) {
+    $days = if ($Days -ge 0) { $Days } else { Get-AgeDays }
     @($script:Items | Where-Object { $_.Removable -and -not $_.Ignored -and -not $_.IsSnoozed -and ($days -eq 0 -or $_.IdleDays -ge $days) })
 }
 # The size filter narrows only this page; Overview counts every size.
@@ -459,7 +459,26 @@ function Show-Free {
         else { 'Nothing to remove here right now. Folders lists everything else, with how to get space back from it.' })
     # The size filter hid everything: one click lists every size again.
     $ui.FreeShowAll.Visibility = $(if ($script:Items -and $every.Count -gt $all.Count -and -not $all) { 'Visible' } else { 'Collapsed' })
+    Show-Shorter $days
     Update-FreeTotal
+}
+# What choosing 1 week or 1 day would add, and how much of that loses nothing. Shown only for a gain of 1 GB or more.
+function Show-Shorter([int]$Days) {
+    $min = Get-AtLeast
+    $now = @(Get-FreeCandidates | Where-Object { $_.Bytes -ge $min })
+    $nowAll = Sum $now; $nowLossless = Sum ($now | Where-Object { $_.Answer -ne 'Review first' })
+    $any = $false
+    foreach ($button in $ui.FreeShorter7, $ui.FreeShorter1) {
+        $d = [int]$button.Tag
+        $list = if ($Days -gt $d) { @(Get-FreeCandidates $d | Where-Object { $_.Bytes -ge $min }) } else { $null }
+        $more = if ($list) { (Sum $list) - $nowAll } else { 0 }
+        if ($Days -gt $d -and $more -ge 1GB) {
+            $lossless = (Sum ($list | Where-Object { $_.Answer -ne 'Review first' })) - $nowLossless
+            $button.Content = 'Untouched for ' + $(if ($d -eq 1) { '1 day' } else { '1 week' }) + ' adds ' + (Size $more) + $(if ($lossless -ge 1GB) { ', ' + (Size $lossless) + ' of it nothing lost' } else { '' })
+            $button.Visibility = 'Visible'; $any = $true
+        } else { $button.Visibility = 'Collapsed' }
+    }
+    $ui.FreeShorter.Visibility = $(if ($any) { 'Visible' } else { 'Collapsed' })
 }
 function Get-FreeTicked { @(Get-FreeShown | Where-Object { $_.Selected }) }
 function Update-FreeTotal {
@@ -984,6 +1003,10 @@ function Show-Settings {
     $script:Quiet = $true
     $ui.SetDaily.IsChecked = [bool]$schedule
     $ui.SetShortcut.IsChecked = Test-Path -LiteralPath (Get-CCShortcutPath)
+    $ui.SetUpdate.IsChecked = [bool]$script:Settings.autoUpdate
+    $ui.SetUpdateSub.Text = (Get-UpdateStatus) + ' Once a day Context Cleaner asks GitHub for the newest release. A newer one must match the checksum its release lists; it installs when you close the window, and the old files go to the Recycle Bin. Nothing about your folders leaves this PC.'
+    $ui.SetUpdateNow.Content = $(if ($script:UpdateStage) { 'Restart Now' } else { 'Check Now' })
+    $ui.SetUpdateNow.IsEnabled = -not $script:UpdateWorker
     $script:Quiet = $false
     $ui.SetDailySub.Text = 'Reads sizes in the background at 12:30 PM, or when your PC is next on, so charts and growth have a reading every day. Uses Task Scheduler in your account.' + $(if ($schedule -and $schedule.Next) { ' Next: ' + $schedule.Next.ToString('ddd h:mm tt') + '.' } else { '' })
     $sizes = @{}; foreach ($i in $script:Items) { $sizes[$i.Coverage] += [long]$i.Bytes }
@@ -1167,6 +1190,9 @@ foreach ($rb in $ui.FreeAges.Children) {
     $rb.IsChecked = [int]$rb.Tag -eq [int]$script:Settings.untouchedDays
     On $rb 'Checked' { param($s, $e) if ($script:Ready) { $script:Settings.untouchedDays = [int]$s.Tag; Save-Settings; Show-Free } }
 }
+foreach ($button in $ui.FreeShorter7, $ui.FreeShorter1) {
+    On $button 'Click' { param($s, $e) foreach ($rb in $ui.FreeAges.Children) { if ([int]$rb.Tag -eq [int]$s.Tag) { $rb.IsChecked = $true } } }
+}
 $ui.ChipAll.IsChecked = $true
 On $ui.ChipAll 'Checked' { $script:Chip = 'all'; if ($script:Ready) { Show-Free } }
 On $ui.ChipLossless 'Checked' { $script:Chip = 'lossless'; if ($script:Ready) { Show-Free } }
@@ -1251,6 +1277,13 @@ On $ui.SetDaily 'Click' {
     catch { Set-Message ('Windows didn''t let Context Cleaner change the daily scan: ' + $_.Exception.Message) }
     Show-Settings
 }
+On $ui.SetUpdate 'Click' {
+    $script:Settings.autoUpdate = [bool]$ui.SetUpdate.IsChecked; Save-Settings
+    if ($script:Settings.autoUpdate) { Start-UpdateCheck -Now }
+    Show-Settings
+}
+On $ui.SetUpdateNow 'Click' { if ($script:UpdateStage) { Install-Update -Relaunch } else { Start-UpdateCheck -Now; Show-Settings } }
+On $ui.MessageUpdate 'Click' { Install-Update -Relaunch }
 On $ui.SetShortcut 'Click' { Set-CCShortcut ([bool]$ui.SetShortcut.IsChecked); Set-Message $(if ($ui.SetShortcut.IsChecked) { 'Added Context Cleaner to the Start menu.' } else { 'Removed the Start menu shortcut.' }); Show-Settings }
 $ui.SetCoverage.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler]{
     param($s, $e)
@@ -1369,7 +1402,7 @@ On $window 'SourceInitialized' {
     } catch { $script:Mica = $false }
     Set-Theme
 }
-On $window 'Closed' { $script:ScanTimer.Stop(); $script:GoneTimer.Stop(); $script:ThemeTimer.Stop(); if ($script:Worker) { [ContextCleaner.Disk]::Cancel = $true } }
+On $window 'Closed' { $script:UpdateDelay.Stop(); $script:UpdateTimer.Stop(); $script:ScanTimer.Stop(); $script:GoneTimer.Stop(); $script:ThemeTimer.Stop(); if ($script:Worker) { [ContextCleaner.Disk]::Cancel = $true } }
 
 # The window comes back where you left it, if that place is still on a screen.
 function Restore-Placement {
@@ -1386,12 +1419,75 @@ function Restore-Placement {
 }
 On $window 'Closing' {
     Save-Note
+    # A downloaded, checked update goes in once the window has closed.
+    if ($script:UpdateStage -and -not $script:UpdateLaunched) { Install-Update }
     $b = if ($window.WindowState -eq 'Normal') { New-Object Windows.Rect $window.Left, $window.Top, $window.ActualWidth, $window.ActualHeight } else { $window.RestoreBounds }
     $script:Settings = Get-CCSettings
     $script:Settings.window = [pscustomobject]@{ Left = [int]$b.Left; Top = [int]$b.Top; Width = [int]$b.Width; Height = [int]$b.Height; Max = ($window.WindowState -eq 'Maximized') }
     try { Save-CCSettings $script:Settings } catch { }
 }
 
+# ---------- Updates ----------
+# A background check, at most once a day: find a newer release, download it and check it. Nothing is installed until the
+# window closes or you choose Restart Now.
+$script:UpdateStage = $null; $script:UpdateVersion = $null; $script:UpdateError = $null; $script:UpdateWorker = $null; $script:UpdateLaunched = $false
+function Get-UpdateStatus {
+    if ($script:UpdateStage) { return 'Version ' + $script:UpdateVersion + ' is ready.' }
+    if ($script:UpdateWorker) { return 'Checking for a newer version…' }
+    if ($script:UpdateError) { return 'The last check didn''t finish: ' + $script:UpdateError }
+    $last = ConvertTo-CCUtc $script:Settings.lastUpdateCheck
+    if (-not $script:Settings.autoUpdate) { return 'Off.' }
+    if ($last) { return 'Up to date as of ' + $last.ToLocalTime().ToString('MMM d, h:mm tt') + '.' }
+    'Not checked yet.'
+}
+function Start-UpdateCheck([switch]$Now) {
+    if ($script:UpdateWorker -or $script:UpdateStage -or -not $script:Settings.autoUpdate) { return }
+    $last = ConvertTo-CCUtc $script:Settings.lastUpdateCheck
+    if (-not $Now -and $last -and ([datetime]::UtcNow - $last).TotalHours -lt 20) { return }
+    $script:UpdateSync = [hashtable]::Synchronized(@{ Done = $false; Stage = $null; Version = $null; Error = $null })
+    $script:UpdateWorker = [powershell]::Create()
+    $script:UpdateWorker.AddScript({
+        param($core, $sync)
+        try { . $core; $release = Find-CCUpdate; if ($release) { $sync.Stage = Save-CCUpdate $release; $sync.Version = $release.Version } }
+        catch { $sync.Error = $_.Exception.Message }
+        finally { $sync.Done = $true }
+    }).AddArgument($corePath).AddArgument($script:UpdateSync) | Out-Null
+    $script:UpdateHandle = $script:UpdateWorker.BeginInvoke()
+    $script:UpdateTimer.Start()
+}
+$script:UpdateTimer = New-Object Windows.Threading.DispatcherTimer
+$script:UpdateTimer.Interval = [TimeSpan]::FromSeconds(1)
+$script:UpdateTimer.add_Tick({
+    if (-not $script:UpdateSync.Done) { return }
+    $script:UpdateTimer.Stop()
+    try { $script:UpdateWorker.EndInvoke($script:UpdateHandle) | Out-Null } catch { }
+    $script:UpdateWorker.Dispose(); $script:UpdateWorker = $null
+    $script:UpdateError = $script:UpdateSync.Error
+    if ($script:UpdateError) { Write-CCLog ('update: ' + $script:UpdateError) }
+    else { $script:Settings = Get-CCSettings; $script:Settings.lastUpdateCheck = [datetime]::UtcNow.ToString('o'); Save-Settings }
+    if ($script:UpdateSync.Stage) {
+        $script:UpdateStage = $script:UpdateSync.Stage; $script:UpdateVersion = $script:UpdateSync.Version
+        Set-Message ('Context Cleaner ' + $script:UpdateVersion + ' is ready. It installs when you close the window.')
+        $ui.MessageUpdate.Visibility = 'Visible'
+    }
+    if ($ui.PageSettings.Visibility -eq 'Visible') { Show-Settings }
+})
+# Hands the swap to a script that waits for this window's process to end. Only where Context Cleaner may write its own
+# folder; otherwise the release page opens instead.
+function Install-Update([switch]$Relaunch) {
+    if (-not $script:UpdateStage -or $script:UpdateLaunched) { return }
+    $target = $PSScriptRoot
+    $probe = Join-Path $target ('.cc-write-test-' + [guid]::NewGuid().ToString('N'))
+    try { [IO.File]::WriteAllText($probe, ''); Remove-Item -LiteralPath $probe -Force }
+    catch { Set-Message 'Context Cleaner can''t replace its own files where it is. Download the new version from GitHub.'; Start-Process 'https://github.com/chrissotraidis/contextcleaner/releases'; return }
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = Get-CCPowerShell
+    $start.Arguments = Get-CCInstallArguments $PID $script:UpdateStage $target -Relaunch:$Relaunch
+    $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.WorkingDirectory = $script:CCHome
+    [Diagnostics.Process]::Start($start) | Out-Null
+    $script:UpdateLaunched = $true
+    if ($Relaunch) { $window.Close() }
+}
 # The last scan loads on a background thread, so the window opens at once. It shows as soon as it is read; the
 # history of earlier scans, for the charts, follows.
 function Start-Load {
@@ -1453,6 +1549,11 @@ Write-CCTiming 'first page drawn, showing window'
 $ui.Status.Text = 'Opening your last scan…'
 $script:GoneTimer.Start(); $script:ThemeTimer.Start()
 $window.add_ContentRendered({ Write-CCTiming 'window on screen'; if ($script:Loading -and -not $script:Loader) { Start-Load } })
+# The update check waits half a minute after opening, so it never competes with loading the last scan.
+$script:UpdateDelay = New-Object Windows.Threading.DispatcherTimer
+$script:UpdateDelay.Interval = [TimeSpan]::FromSeconds(30)
+$script:UpdateDelay.add_Tick({ $script:UpdateDelay.Stop(); Start-UpdateCheck })
+$script:UpdateDelay.Start()
 $window.ShowDialog() | Out-Null
 $script:Mutex.ReleaseMutex()
 

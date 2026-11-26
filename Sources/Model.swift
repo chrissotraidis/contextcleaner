@@ -1026,7 +1026,10 @@ struct FolderRow: Identifiable {
             // Disc images, ROMs or a ref folder anywhere inside: left out, however the item was ticked. One too big to walk
             // in time is left out too, since what's in it can't be promised.
             let walked = result.ready.filter { gameChecked.contains($0) }
-            let games = parallelMap(walked) { gameDataInside($0) }
+            // Four at a time, as a scan reads folders. All at once they slow each other until big ones run out of
+            // time and are left out as too big, though each is quick on its own.
+            let turn = DispatchSemaphore(value: 4)
+            let games = parallelMap(walked) { path -> GameCheck in turn.wait(); defer { turn.signal() }; return gameDataInside(path) }
             for (index, path) in walked.enumerated() {
                 switch games[index] {
                 case .none: continue

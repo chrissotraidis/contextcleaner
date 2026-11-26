@@ -512,6 +512,15 @@ func looksLikeBuildOutput(_ name: String) -> Bool {
 }
 /// The folder PadMint's scripts/player-check.sh makes for each run: padmint-player-check.XXXXXX.
 func isPlayerCheck(_ name: String) -> Bool { name.hasPrefix("padmint-player-check.") }
+/// Whether the check before copying looks through an item for game files and ref-style folders. It leaves alone what
+/// a tool owns and makes again: download and install caches, debug files, Xcode's DerivedData, and a finished PadMint
+/// player check in the temporary folder, which is a copy of a game and its source that PadMint made, ref folder and
+/// all. folder is the scanned folder the item is, or the one it sits in.
+func looksThroughForGameFiles(_ path: String, folder: FolderMeasurement?) -> Bool {
+    guard let folder else { return true }
+    if [.packageCache, .installCache, .debugSymbols].contains(folder.profile.category) || folder.profile.path.contains("/DerivedData") { return false }
+    return !(folder.profile.category == .temporary && folder.profile.path != path && isPlayerCheck((path as NSString).lastPathComponent))
+}
 /// Disc images and cartridge ROMs, and the data files of games that ship them (Diablo's .mpq, Doom's .wad, Duke's .grp):
 /// what you supply to build a port, and can't download again. Ambiguous kinds such as .bin, .zip or .pak aren't here.
 let gameFileKinds: Set<String> = [".iso", ".rvz", ".wbfs", ".gcm", ".gcz", ".ciso", ".cso", ".chd", ".cue", ".xci", ".nsp", ".wux", ".wud",

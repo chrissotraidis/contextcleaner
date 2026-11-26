@@ -892,11 +892,10 @@ struct FolderRow: Identifiable {
         }
     }
     /// Whether the check before copying walks this item for game files and ref-style folders: everything except
-    /// simulators Xcode lists, caches tools own and Xcode's DerivedData. An item inside a scanned folder goes by its folder.
+    /// simulators Xcode lists and what a tool owns and makes again. An item inside a scanned folder goes by its folder.
     private func walkedForGameFiles(_ path: String, _ byPath: [String: FolderMeasurement]) -> Bool {
         guard simulatorID(path) == nil else { return false }
-        let m = byPath[path] ?? byPath[(path as NSString).deletingLastPathComponent]
-        return !(m.map { [.packageCache, .installCache, .debugSymbols].contains($0.profile.category) || $0.profile.path.contains("/DerivedData") } ?? false)
+        return looksThroughForGameFiles(path, folder: byPath[path] ?? byPath[(path as NSString).deletingLastPathComponent])
     }
     @Published private(set) var trashedSinceScan: Set<String> = []
     /// Suggestions that are no longer on disk, however they went: a Trash command, Finder, or a tool cleaning up.

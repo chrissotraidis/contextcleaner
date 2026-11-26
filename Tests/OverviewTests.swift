@@ -873,6 +873,12 @@ import Foundation
         check(lumped && romSeen && gameFiles(manyKinds)?.hasPrefix("1 game ROM (.z64)") == true, "a ROM in a folder with more than 63 kinds of file is still seen by the scan")
         check(!holdsGameFiles(withTypes(item("/Users/x/Library/Developer/Xcode/DerivedData/Game-abc", .buildOutput, gib), [(".iso", gib)])),
               "Xcode's DerivedData isn't flagged at the scan, since the check before copying doesn't look through it either")
+        // A finished PadMint player check is a copy PadMint made, ref folder and all: it's Rebuildable, so the check before copying doesn't hold it back.
+        let temporaryFolder = item("/private/var/folders/x/T", .temporary, 30 * gib)
+        check(!looksThroughForGameFiles("/private/var/folders/x/T/padmint-player-check.Ab12Cd", folder: temporaryFolder) && looksThroughForGameFiles("/private/var/folders/x/T/roms-backup", folder: temporaryFolder)
+              && looksThroughForGameFiles("/Users/x/GitHub/a/padmint-player-check.Ab12Cd", folder: item("/Users/x/GitHub/a", .workspace, gib))
+              && !looksThroughForGameFiles("/Users/x/.npm/_cacache", folder: cacheWithIso) && looksThroughForGameFiles("/Users/x/anything", folder: nil),
+              "the check before copying looks through everything except what a tool owns and makes again: caches, and a finished PadMint player check in the temporary folder")
         // Folders macOS keeps private need Full Disk Access; the scan result says that instead of "couldn't be read".
         var privateItem = item("/fixture/private-cache", .installCache, nil, .inaccessible); privateItem.diagnostic = "Operation not permitted"
         var privateTwo = privateItem; privateTwo.profile.path = "/fixture/private-cache-2"

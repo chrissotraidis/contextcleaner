@@ -1,4 +1,4 @@
-# Final validation 0.28.0 and Windows 0.1.4
+# Final validation 0.28.0 and Windows 0.1.5
 
 Mac build 70, on branch `0.28`; not merged to main. Chris's review with 118 GiB free: ROMs and disc images have been lost from project folders more than once, "47 couldn't be scanned" didn't say why, "Safe to remove" didn't say what comes back, and he wanted the app to update itself and find more space.
 

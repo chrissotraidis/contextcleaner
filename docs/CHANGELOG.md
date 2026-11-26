@@ -2,7 +2,7 @@
 
 What changed in each release. Each version's [validation record](validation) says what was checked, and on what.
 
-## 0.28.0 and Windows 0.1.4
+## 0.28.0 and Windows 0.1.5
 
 Game files stay put, Context Cleaner keeps itself up to date, and every row says what it is. On the Mac and on Windows.
 
@@ -12,6 +12,16 @@ Game files stay put, Context Cleaner keeps itself up to date, and every row says
 - **What a shorter time adds.** Free Up Space says what choosing 1 week or 1 day would add, and how much of that loses nothing, with one click to switch. Here 1 month hid most of the rebuildable build output in worktrees you used this month.
 - **Every row explains itself.** A chevron on each Free Up Space row opens why it's listed, what removing it costs, and what's inside it: the biggest items with sizes and dates, and the kinds of file that fill it. Game files inside are called out.
 - **Windows, the same.** A scan counts game files and ref-style folders in every folder it measures; such a folder is Review first, "Holds game files", and never offered. Just before anything moves, the mover looks through each item again and leaves out one holding game files or a ref, roms or isos folder, or too big to look through in time, and a disc image or ROM is never among a Temp folder's old files. Free Up Space says what 1 week or 1 day would add. Each row's tooltip says what it is, what removing it costs and where it is. Updates: once a day it checks GitHub for a newer Windows release, which must match the SHA-256 its release lists (the Windows app isn't code-signed), and installs it when you close the window or choose Restart Now in the message bar or Settings, putting the old files back if copying fails and the old ones in the Recycle Bin.
+
+## Windows 0.1.4
+
+Everything else says what each folder is and when it last changed, as on the Mac.
+
+- **Every Everything else row says when it last changed.** "Not a known place, untouched 2 years" instead of only "Not a known place".
+- **Big Windows places with no rule say what they are, and how to get space back.** Program Files and your own apps folder are Installed apps (Settings > Apps > Installed apps, sorted by size); Plex Media Server's folder is its library, with Plex's Clean Bundles, Optimize Database and Empty Trash; Chrome, Brave and Firefox folders are browser data (Ctrl+Shift+Delete); ProgramData is app data shared by everyone. Here that named 73 GB that read "Not a known place".
+- **Go's module cache and ccache**, the two caches the Mac added in 0.27.0 that Windows didn't have yet.
+- Includes Windows 0.1.2 and 0.1.3, which were never released on their own: ref folders are kept, a size filter that hides everything offers Show All Sizes, and folders that tell what they are say so.
+- Validation: 116 checks on Windows PowerShell 5.1 and PowerShell 7; a real scan on Windows 11 Pro, and the installed build showed the new rows and cards.
 
 ## 0.27.0 and Windows 0.1.3
 

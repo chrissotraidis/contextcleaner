@@ -96,6 +96,16 @@ Check 'a folder of backups says how many and how new' ($backupsAbout[0] -eq 'Bac
 $miscAbout = Get-CCAbout "$work\about\misc"
 Check 'any other folder names what it holds' ($miscAbout[0] -eq '' -and $miscAbout[1] -eq 'Holds a, b, c and 1 more folder.') ($miscAbout -join ' / ')
 Check 'an empty folder gets no made-up text' ($null -eq (Get-CCAbout "$work\about\misc\a"))
+# Big Windows places with no rule say what they are and how to get space back; any other row still says when it changed.
+$plex = Get-CCAbout (Join-Path $script:CCLocal 'Plex Media Server\')
+Check 'Plex''s data folder is named, with Plex''s own cleanup' ($plex[0] -eq 'Plex library' -and $plex[1] -like '*Clean Bundles*') ($plex -join ' / ')
+Check 'Program Files points to Installed apps' ((Get-CCAbout $env:ProgramFiles)[1] -like '*Settings > Apps > Installed apps*')
+$plain = New-TestItem 'other' 20 "$work\about\misc\a"; Resolve-CCAnswer $plain (& $place 'other') $null $null
+Check 'a folder with nothing to tell still says when it changed' ($plain.Reason -eq 'Not a known place, untouched 2 weeks') $plain.Reason
+foreach ($c in (Join-Path $script:CCHome 'go\pkg\mod'), (Join-Path $script:CCLocal 'ccache')) {
+    $entry = $script:CacheEntries | Where-Object { $_.Path -ieq $c }
+    Check ('a package cache, and a move may reach it: ' + $c) ($entry -and (Test-CCAllowed $c $s2))
+}
 # Build folders: "build" is output by name; any other build-like name is output only when the project's git ignores it.
 $builds = [pscustomobject]@{ Rule = 'build'; Repo = $null; LookInside = $null; Siblings = "$work\projects\app\build" }
 $old = New-TestItem 'build' 10 "$work\projects\app\build\old"; Resolve-CCAnswer $old $builds $null $null
@@ -232,7 +242,7 @@ Resolve-CCAnswer $gm ([pscustomobject]@{ Rule = 'game'; Repo = $null; LookInside
 Check 'a Steam game says when it was last played and offers Uninstall in Steam' ($gm.Reason -like 'Last played *' -and $gm.Action -eq 'steam-uninstall:620') ($gm.Reason + ' / ' + $gm.Action)
 Check 'a copied command quotes paths so PowerShell expands nothing' ((ConvertTo-CCQuoted 'C:\a$b\it''s') -eq '''C:\a$b\it''''s''')
 
-# 0.1.4: game files are protected wherever they are, as on the Mac.
+# 0.1.5: game files are protected wherever they are, as on the Mac.
 Check 'game files are known by type and size' ([ContextCleaner.Disk]::IsGameFile('Melee.ISO', 2GB) -and [ContextCleaner.Disk]::IsGameFile('a.cue', 900) -and -not [ContextCleaner.Disk]::IsGameFile('cache.gbc', 15000) -and -not [ContextCleaner.Disk]::IsGameFile('a.bin', 2GB))
 $g = Join-Path $work 'games'
 foreach ($d in 'rom\deep\inside', 'refnest\a\b\ref', 'pkg\node_modules\lib\references', 'plain\.git\refs\heads', 'unity\Library') { New-Item -ItemType Directory -Force -Path (Join-Path $g $d) | Out-Null }

@@ -864,14 +864,17 @@ struct FolderRow: Identifiable {
         let currentLossless = now.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes }
         let value = [168, 24].filter { $0 < quietHours }.map { hours -> WindowTotal in
             let list = sized(computeSuggestions(quietHours: hours))
-            return WindowTotal(hours: hours, bytes: list.reduce(Int64(0)) { $0 + $1.bytes } - current, lossless: list.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes } - currentLossless)
+            let added = list.reduce(Int64(0)) { $0 + $1.bytes } - current
+            // "of it nothing lost" is a part of what's added, so it's never shown as more than that.
+            return WindowTotal(hours: hours, bytes: added, lossless: min(added, list.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes } - currentLossless))
         }.filter { $0.bytes >= 1 << 30 }
         windowCache = (key, value)
         return value
     }
     /// Paths a Trash command moved since the last scan. Cleared when a scan is saved.
     /// A quick look inside one Free Up Space item: what fills it, read when you open its row. Sizes and dates only.
-    struct Peek { let children: [ChildSummary]; let kinds: [FileTypeSummary]; let read: Bool; let games: String?; var at = Date() }
+    /// games is set only for an item the check before copying looks through, so "a Trash command leaves it out" is true.
+    struct Peek { let children: [ChildSummary]; let kinds: [FileTypeSummary]; let state: MeasurementState; let games: String?; var at = Date() }
     @Published private(set) var peeks: [String: Peek] = [:]
     @Published private(set) var peeking: Set<String> = []
     func peek(_ path: String) {
@@ -879,13 +882,21 @@ struct FolderRow: Identifiable {
         guard peeks[path].map({ Date().timeIntervalSince($0.at) >= 600 }) ?? true, !peeking.contains(path) else { return }
         peeking.insert(path)
         let prefs = preferences
+        let checked = walkedForGameFiles(path, Dictionary(latest.map { ($0.profile.path, $0) }, uniquingKeysWith: { a, _ in a }))
         DispatchQueue.global(qos: .userInitiated).async {
             let profile = FolderProfile(path: path, name: (path as NSString).lastPathComponent, category: .unknown, project: nil, associatedApp: "", explanation: "", consequence: "", evidence: [])
             let m = TreeMeasure.measure(profile, preferences: prefs, cancellation: Cancellation(), activity: [], activityAvailable: false, limits: ScanLimits(seconds: 20, entries: 2_000_000))
             let peek = Peek(children: Array((m.contents?.children ?? []).prefix(6)), kinds: Array((m.contents?.fileTypes ?? []).prefix(4)),
-                            read: m.state == .measured, games: m.state == .measured ? gameFiles(m) : nil)
+                            state: m.state, games: m.state == .measured && checked ? gameFiles(m) : nil)
             DispatchQueue.main.async { self.peeks[path] = peek; self.peeking.remove(path) }
         }
+    }
+    /// Whether the check before copying walks this item for game files and ref-style folders: everything except
+    /// simulators Xcode lists, caches tools own and Xcode's DerivedData. An item inside a scanned folder goes by its folder.
+    private func walkedForGameFiles(_ path: String, _ byPath: [String: FolderMeasurement]) -> Bool {
+        guard simulatorID(path) == nil else { return false }
+        let m = byPath[path] ?? byPath[(path as NSString).deletingLastPathComponent]
+        return !(m.map { [.packageCache, .installCache, .debugSymbols].contains($0.profile.category) || $0.profile.path.contains("/DerivedData") } ?? false)
     }
     @Published private(set) var trashedSinceScan: Set<String> = []
     /// Suggestions that are no longer on disk, however they went: a Trash command, Finder, or a tool cleaning up.
@@ -1004,11 +1015,7 @@ struct FolderRow: Identifiable {
         let cleanTrees = paths.filter { isWorktreeFolder($0) && worktrees[$0]?.keepsEverything == true }
         // Every item is walked for game files and ref-style folders, at any depth, except caches tools own and simulators.
         let byPath = Dictionary(latest.map { ($0.profile.path, $0) }, uniquingKeysWith: { a, _ in a })
-        let gameChecked = Set(paths.filter { path in
-            guard simulatorID(path) == nil else { return false }
-            let m = byPath[path] ?? byPath[(path as NSString).deletingLastPathComponent]
-            return !(m.map { [.packageCache, .installCache, .debugSymbols].contains($0.profile.category) || $0.profile.path.contains("/DerivedData") } ?? false)
-        })
+        let gameChecked = Set(paths.filter { walkedForGameFiles($0, byPath) })
         state.start(paths)
         DispatchQueue.global(qos: .userInitiated).async {
             let snapshot = ActivitySnapshot.capture()

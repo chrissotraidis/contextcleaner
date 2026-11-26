@@ -467,7 +467,8 @@ struct TreeMeasure {
                 let dot = name.lastIndex(of: ".")
                 let ext = dot.map { name[name.index(after: $0)...] } ?? ""
                 var type = ext.isEmpty || dot == name.startIndex ? "No extension" : "." + (ext.utf8.contains { $0 >= 65 && $0 <= 90 } ? String(ext.prefix(32)).lowercased() : String(ext.prefix(32)))
-                if typeMap[type] == nil && typeMap.count >= 63 { type = "Other extensions" }
+                // Kinds past the first 63 are counted together, except game files and disc tracks: a ROM must never hide in "Other".
+                if typeMap[type] == nil && typeMap.count >= 63 && !gameFileKinds.contains(type) && !discTrackKinds.contains(type) { type = "Other extensions" }
                 var summary = typeMap[type] ?? FileTypeSummary(kind: type)
                 summary.files += 1; summary.bytes += size; typeMap[type] = summary
             }

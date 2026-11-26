@@ -209,6 +209,8 @@ func sparklineValues(_ points: [HistoryPoint], limit: Int = 12) -> [Double] {
     }
     return run.suffix(limit).map { Double($0.bytes!) }
 }
+/// "1 needs Full Disk Access", "47 need Full Disk Access": folders macOS keeps private, counted apart from read errors.
+func needAccessText(_ count: Int) -> String { "\(count) \(count == 1 ? "needs" : "need") Full Disk Access" }
 /// One-line result shown after a scan finishes.
 func scanOutcome(_ record: ScanRecord, grew: Int) -> String {
     let measured = record.measurements.filter { $0.state == .measured }.count
@@ -219,12 +221,12 @@ func scanOutcome(_ record: ScanRecord, grew: Int) -> String {
     let target = record.requestedCount ?? record.measurements.count
     if !record.complete && record.wasStopped { return "Stopped after \(measured) of \(target) \(target == 1 ? "folder" : "folders")" }
     if measured == 0 && issues > 0 { return issues == 1 ? "1 folder couldn't be read" : "\(issues) folders couldn't be read" }
-    if measured == 0 && blocked > 0 { return "\(blocked) need Full Disk Access" }
+    if measured == 0 && blocked > 0 { return needAccessText(blocked) }
     if measured == 0 && gone > 0 { return gone == 1 ? "That folder is gone now" : "\(gone) folders are gone now" }
     var parts = [measured == 1 ? "Scanned 1 folder" : "Scanned \(measured) folders"]
     if grew > 0 { parts.append("\(grew) grew") }
     if issues > 0 { parts.append("\(issues) couldn't be read") }
-    if blocked > 0 { parts.append("\(blocked) need Full Disk Access") }
+    if blocked > 0 { parts.append(needAccessText(blocked)) }
     if gone > 0 { parts.append("\(gone) no longer on disk") }
     return parts.joined(separator: " · ")
 }
@@ -247,10 +249,10 @@ extension ScanRecord {
         let target = requestedCount ?? measurements.count
         if !complete && wasStopped { return "Stopped · \(measured) of \(target) \(target == 1 ? "folder" : "folders") scanned" }
         if measured == 0 && issues > 0 { return issues == 1 ? "1 folder couldn't be read" : "\(issues) folders couldn't be read" }
-        if measured == 0 && blocked > 0 { return "\(blocked) need Full Disk Access" }
+        if measured == 0 && blocked > 0 { return needAccessText(blocked) }
         var parts = [measured == 1 ? "1 folder scanned" : "\(measured) folders scanned"]
         if issues > 0 { parts.append("\(issues) couldn't be read") }
-        if blocked > 0 { parts.append("\(blocked) need Full Disk Access") }
+        if blocked > 0 { parts.append(needAccessText(blocked)) }
         if gone > 0 { parts.append("\(gone) no longer on disk") }
         return parts.joined(separator: " · ")
     }
@@ -516,14 +518,27 @@ let gameFileKinds: Set<String> = [".iso", ".rvz", ".wbfs", ".gcm", ".gcz", ".cis
                                   ".z64", ".n64", ".v64", ".sfc", ".smc", ".gba", ".nds", ".3ds", ".cia", ".nes", ".gb", ".gbc", ".gen", ".sms",
                                   ".pce", ".32x", ".ws", ".wsc", ".ngp", ".pbp", ".mpq", ".wad", ".grp"]
 let discImageKinds: Set<String> = [".iso", ".rvz", ".wbfs", ".gcm", ".gcz", ".ciso", ".cso", ".chd", ".cue", ".wux", ".wud"]
+/// A disc's data sits in track files beside its .cue sheet. On their own these endings are ambiguous (firmware, disk
+/// images of every sort); beside a .cue they're the disc.
+let discTrackKinds: Set<String> = [".bin", ".img"]
 /// The smallest real cartridge ROM is 32 KiB; smaller files with these endings are something else (a Unity project's
 /// 15 KB .gbc files). Not higher: a scan counts identical copies once, which can halve a folder's average. A .cue sheet
-/// is small text by nature and always counts.
+/// is small text by nature: it counts whatever its size, together with the tracks beside it, and not on its own (audio
+/// libraries ship test sheets with no disc).
 let gameFileMinimum: Int64 = 32 << 10
-func countsAsGameFile(_ kind: String, averageBytes: Int64) -> Bool { gameFileKinds.contains(kind) && (kind == ".cue" || averageBytes >= gameFileMinimum) }
+func countsAsGameFile(_ kind: String, averageBytes: Int64) -> Bool { gameFileKinds.contains(kind) && kind != ".cue" && averageBytes >= gameFileMinimum }
+/// A file's ending, lowercased, with its dot: ".iso". Nil for a name with none, or one that only starts with a dot.
+func fileKind(_ name: String) -> String? {
+    guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return nil }
+    return name[dot...].lowercased()
+}
 /// Game files a scan saw in a folder, as a phrase: "4 disc images (.iso), 4.07 GiB". Nil when there are none.
 func gameFiles(_ m: FolderMeasurement) -> String? {
-    let found = (m.contents?.fileTypes ?? []).filter { $0.files > 0 && countsAsGameFile($0.kind, averageBytes: $0.bytes / Int64($0.files)) }
+    let types = (m.contents?.fileTypes ?? []).filter { $0.files > 0 }
+    // A scan keeps totals for each kind, not which files sit together, so a .cue counts when the folder also has
+    // tracks of a disc's size: 1 MiB or more on average, which a build's small .bin files never reach.
+    let tracks = types.contains { discTrackKinds.contains($0.kind) && $0.bytes / Int64($0.files) >= 1 << 20 }
+    let found = types.filter { $0.kind == ".cue" ? tracks : countsAsGameFile($0.kind, averageBytes: $0.bytes / Int64($0.files)) }
     guard !found.isEmpty else { return nil }
     return gameFilesPhrase(found.map { ($0.kind, $0.files) }, bytes: found.reduce(Int64(0)) { $0 + $1.bytes })
 }
@@ -538,43 +553,79 @@ func gameFilesPhrase(_ kinds: [(kind: String, files: Int)], bytes: Int64?) -> St
 }
 /// Categories that hold their own app's data and are handled elsewhere; game files there aren't yours to protect here.
 private let gameCheckSkips: Set<FolderCategory> = [.simulator, .appData, .history, .virtualMachine, .packageCache, .installCache, .debugSymbols]
-/// A folder holding game files: never offered whole, and what's inside is offered only item by item.
-func holdsGameFiles(_ m: FolderMeasurement) -> Bool { m.state == .measured && !gameCheckSkips.contains(m.profile.category) && gameFiles(m) != nil }
+/// A folder holding game files: never offered whole, and what's inside is offered only item by item. Xcode's
+/// DerivedData is build output a tool owns, like the caches: the check before copying doesn't look through it either.
+func holdsGameFiles(_ m: FolderMeasurement) -> Bool {
+    m.state == .measured && !gameCheckSkips.contains(m.profile.category) && !m.profile.path.contains("/DerivedData") && gameFiles(m) != nil
+}
+/// Folders tools fill with other people's code: packages, fetched and vendored dependencies, build machinery, tests and
+/// agent skills. They use ref-style names for their own things (.NET's obj/…/ref, CMakeFiles mirroring a ref path, a
+/// test suite's reference output, a skill's references), so inside them a folder's name says nothing. Game files
+/// inside them still count.
+let packageFolderNames: Set<String> = ["node_modules", "site-packages", "_deps", "deps", "cmakefiles", "third_party", "third-party", "thirdparty", "3rdparty",
+                                       "vendor", "external", "externals", "extern", "contrib", "test", "tests", "obj", "pods", "skills"]
+/// A ref-style folder name that says nothing where it is: anything in a package folder, and docs/reference, which is
+/// the reference manual that ships with a library.
+func refNameIsNoise(_ lower: String, inPackages: Bool, parent: String) -> Bool {
+    inPackages || ((lower == "reference" || lower == "references") && ["docs", "doc"].contains(parent.lowercased()))
+}
 /// What a check just before copying found inside a folder: nothing, game files or a ref-style folder, or that it was too
-/// big to walk in time.
+/// big to walk in time or couldn't be read.
 enum GameCheck: Equatable { case none, found(String), unchecked }
 /// Walks a folder, as a scan does, looking for game files or a ref-style folder anywhere inside. Links, other disks and
-/// .git aren't followed; inside node_modules, ref-style names don't count (packages use them).
+/// .git aren't followed; in or inside a package folder (node_modules, _deps, docs…), ref-style names don't count.
+/// A .cue sheet counts with a track (.bin, .img) beside it. A folder inside that can't be read leaves it unchecked.
 func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval = 25) -> GameCheck {
     var st = stat()
     guard lstat(path, &st) == 0 else { return .none }
-    func kind(_ name: String) -> String? {
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return nil }
-        let k = name[dot...].lowercased()
-        return gameFileKinds.contains(k) ? k : nil
+    let name = (path as NSString).lastPathComponent
+    guard (st.st_mode & S_IFMT) == S_IFDIR else {
+        guard let kind = fileKind(name) else { return .none }
+        // A file ticked on its own: a .cue sheet or a track counts when the other is beside it.
+        if kind == ".cue" || discTrackKinds.contains(kind) {
+            let beside = ((try? FileManager.default.contentsOfDirectory(atPath: (path as NSString).deletingLastPathComponent)) ?? []).compactMap(fileKind)
+            let paired = kind == ".cue" ? beside.contains(where: discTrackKinds.contains) : beside.contains(".cue")
+            return paired ? .found(gameFilesPhrase([(".cue", 1)], bytes: nil)) : .none
+        }
+        return gameFileKinds.contains(kind) ? .found(gameFilesPhrase([(kind, 1)], bytes: nil)) : .none
     }
-    guard (st.st_mode & S_IFMT) == S_IFDIR else { return kind((path as NSString).lastPathComponent).map { .found(gameFilesPhrase([($0, 1)], bytes: nil)) } ?? .none }
-    if originalsNames.contains((path as NSString).lastPathComponent.lowercased()) { return .found("a \((path as NSString).lastPathComponent) folder") }
+    // The item itself may be a package folder, or sit in one: a ticked node_modules is all packages.
+    let rootInPackages = path.split(separator: "/").contains { packageFolderNames.contains($0.lowercased()) }
+    func leaf(_ path: String) -> String { (path as NSString).lastPathComponent }
+    if originalsNames.contains(name.lowercased()), !refNameIsNoise(name.lowercased(), inPackages: rootInPackages, parent: leaf((path as NSString).deletingLastPathComponent)) {
+        return .found("a \(name) folder")
+    }
     guard let root = try? BulkCursor(path, top: nil) else { return .unchecked }
-    struct Level { let cursor: BulkCursor; let path: String; let inPackages: Bool }
-    var stack = [Level(cursor: root, path: path, inPackages: false)], count = 0, found: [String: Int] = [:]
+    struct Level { let cursor: BulkCursor; let path: String; let inPackages: Bool; var cues = 0; var tracks = 0 }
+    var stack = [Level(cursor: root, path: path, inPackages: rootInPackages)], count = 0, found: [String: Int] = [:]
     let started = ProcessInfo.processInfo.systemUptime
     func phrase() -> String { gameFilesPhrase(found.map { ($0.key, $0.value) }, bytes: nil) }
+    // A folder is done: its .cue sheets count if a track sat beside them.
+    func close(_ level: Level) { if level.cues > 0 && level.tracks > 0 { found[".cue", default: 0] += level.cues } }
+    // Stopped before the end: what was found so far still counts; with nothing found, nothing can be promised.
+    func stopped() -> GameCheck { stack.forEach(close); return found.isEmpty ? .unchecked : .found(phrase()) }
     while let level = stack.last {
         count += 1
-        if count > limit || ProcessInfo.processInfo.systemUptime - started > seconds { return found.isEmpty ? .unchecked : .found(phrase()) }
+        if count > limit || ProcessInfo.processInfo.systemUptime - started > seconds { return stopped() }
         let entry: BulkCursor.Entry?
-        do { entry = try level.cursor.next() } catch { stack.removeLast(); continue }
-        guard let entry else { stack.removeLast(); continue }
+        do { entry = try level.cursor.next() }
+        catch let error as POSIXError where error.code == .ENOENT || error.code == .EDEADLK { close(stack.removeLast()); continue }   // removed meanwhile, or only in iCloud
+        catch { return stopped() }
+        guard let entry else { close(stack.removeLast()); continue }
         if entry.isLink || entry.isMountPoint || entry.device != st.st_dev { continue }
         if entry.isDirectory {
             let lower = entry.name.lowercased()
             if lower == ".git" { continue }
-            if !level.inPackages && originalsNames.contains(lower) { return .found("a \(entry.name) folder") }
+            if originalsNames.contains(lower), !refNameIsNoise(lower, inPackages: level.inPackages, parent: leaf(level.path)) { return .found("a \(entry.name) folder") }
             let child = level.path + "/" + entry.name
-            if let cursor = try? BulkCursor(child, top: nil) { stack.append(Level(cursor: cursor, path: child, inPackages: level.inPackages || lower == "node_modules")) }
-        } else if let k = kind(entry.name), countsAsGameFile(k, averageBytes: max(entry.logical, entry.allocated)) {
-            found[k, default: 0] += 1
+            do { stack.append(Level(cursor: try BulkCursor(child, top: nil), path: child, inPackages: level.inPackages || packageFolderNames.contains(lower))) }
+            catch let error as POSIXError where error.code == .ENOENT || error.code == .EDEADLK { }
+            catch { return stopped() }
+        } else if let kind = fileKind(entry.name) {
+            let size = max(entry.logical, entry.allocated)
+            if kind == ".cue" { stack[stack.count - 1].cues += 1 }
+            else if discTrackKinds.contains(kind) { if size >= gameFileMinimum { stack[stack.count - 1].tracks += 1 } }
+            else if countsAsGameFile(kind, averageBytes: size) { found[kind, default: 0] += 1 }
         }
     }
     return found.isEmpty ? .none : .found(phrase())
@@ -1416,6 +1467,8 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
         // A PadMint player check leaves a 20 GiB folder for each run; running the check makes it again, so it's Rebuildable.
         // Like everything else, it's listed only once it has sat untouched for the time you chose.
         let isCheck = { (name: String) in temporary && isPlayerCheck(name) }
+        // Beside a .cue sheet, the disc's tracks are game files too.
+        let cueInside = games && (m.contents?.fileTypes ?? []).contains { $0.kind == ".cue" && $0.files > 0 }
         for child in staleChildren(m, now: now, days: quiet / 86400, minimum: minimum, backups: true)
         where !held.contains(where: { containsPath(child.path, $0) }) && !measuredWithin.contains(child.path) && !isAppLibrary(child.name) && child.modifiedAt.map({ now.timeIntervalSince($0) >= quiet }) == true {
             let age = child.modifiedAt.map { "untouched " + quietText(now.timeIntervalSince($0)) }
@@ -1427,12 +1480,13 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
             }
             // In a folder of backups you added, every item may be the only copy.
             // In a folder holding game files, any item may be the one holding them: never ticked for you.
-            // A game file itself is never offered.
-            if games, let dot = child.name.lastIndex(of: "."), dot != child.name.startIndex, gameFileKinds.contains(child.name[dot...].lowercased()) { continue }
+            // A game file itself is never offered, nor a disc's track beside its .cue sheet.
+            if games, let kind = fileKind(child.name), gameFileKinds.contains(kind) || (cueInside && discTrackKinds.contains(kind)) { continue }
             // Only a folder can hold game files inside it; a plain file beside them can't.
             var childStat = stat()
             let mayHoldGames = games && (lstat(child.path, &childStat) != 0 || (childStat.st_mode & S_IFMT) == S_IFDIR)
-            let backup = looksIrreplaceable(child.name) || (itemize && irreplaceable) || mayHoldGames
+            let namedBackup = looksIrreplaceable(child.name)
+            let backup = namedBackup || (itemize && irreplaceable) || mayHoldGames
             // macOS itself clears temporary items nothing has used for 3 days.
             let oldTemporary = temporary && !backup && child.modifiedAt.map { now.timeIntervalSince($0) >= 3 * 86400 } == true
             // Inside a scratch or work folder, an item named like build output (DerivedData-…) is rebuilt by building.
@@ -1442,7 +1496,8 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
             let label = mayHoldGames ? "May hold game files" : backup ? "Looks like a backup" : temporary ? "Temporary item" : buildLike ? "Old build inside" : codexMade ? "Left by a Codex task" : !rebuildable ? "Old item inside" : [.packageCache, .installCache].contains(m.profile.category) ? "Old download inside" : "Old build inside"
             let cost: Verdict = oldTemporary ? .safe : (rebuildable || buildLike) && !backup ? .rebuild : .check
             let means = mayHoldGames ? "The folder it's in holds game files. Just before a command is copied, this item is looked through and left out if it holds any."
-                : backup ? "Its name says it's a backup or save, so it may be the only copy."
+                : namedBackup ? "Its name says it's a backup or save, so it may be the only copy."
+                : backup ? "It's in a folder of backups, so it may be the only copy."
                 : oldTemporary ? "A work file in your temporary folder that nothing has used for days. Nothing keeps these."
                 : temporary ? "A work file in your temporary folder. Nothing keeps these, but something may still be using it."
                 : cost == .rebuild ? "Made by a build or download, which makes it again when it's needed."

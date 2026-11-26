@@ -469,7 +469,7 @@ struct StatusLine: View {
             if overview.growthCount > 0 { dot; link("\(overview.growthCount) growing", tint: .growing) { model.showFolders(filter: .growing) } }
             // Folders macOS keeps private aren't errors: they need Full Disk Access, which the Couldn't Scan page explains.
             let blocked = overview.blockedCount, broken = model.attentionCount - overview.blockedCount
-            if blocked > 0 { dot; link("\(blocked) need Full Disk Access", tint: .caution) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
+            if blocked > 0 { dot; link(needAccessText(blocked), tint: .caution) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
             if broken > 0 { dot; link("\(broken) couldn't be scanned", tint: .attention) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
             Spacer()
         }.font(.callout).lineLimit(1)
@@ -981,7 +981,9 @@ private struct SuggestionRow: View {
                 if let games = peek.games {
                     Label("Holds \(games). A Trash command leaves it out.", systemImage: "gamecontroller").font(.caption.weight(.semibold)).foregroundStyle(Color.caution)
                 }
-                if !peek.read { Text("Too big to look through quickly. Show it in Finder to see what's inside.").font(.caption).foregroundStyle(.secondary) }
+                if peek.state == .limited { Text("Too big to look through quickly. Show it in Finder to see what's inside.").font(.caption).foregroundStyle(.secondary) }
+                else if peek.state == .missing { Text("It's no longer there.").font(.caption).foregroundStyle(.secondary) }
+                else if peek.state != .measured { Text("Couldn't look inside it just now.").font(.caption).foregroundStyle(.secondary) }
                 ForEach(peek.children.prefix(5), id: \.name) { child in
                     HStack(spacing: 6) {
                         Image(systemName: child.directory ? "folder" : "doc").font(.caption).foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)

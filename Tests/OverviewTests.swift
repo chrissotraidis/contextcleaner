@@ -823,8 +823,11 @@ import Foundation
               "the check before copying finds ROMs, disc images and ref folders at any depth, in any letter case")
         check(gameDataInside(walk + "/pkg") == .none && gameDataInside(walk + "/plain") == .none && gameDataInside(walk + "/missing") == .none && gameDataInside(walk + "/unity") == .none,
               "package folders, .git's refs, ambiguous files and tiny files with ROM endings don't block a command")
-        check(!holdsGameFiles(withTypes(item("/Users/x/GitHub/daggerpad/Library", .workspace, gib), [(".gbc", 30_000)])) && holdsGameFiles(withTypes(item("/Users/x/GitHub/a/work", .workspace, gib), [(".cue", 2_000)])),
-              "a folder of tiny .gbc files isn't game data; a .cue sheet is, whatever its size")
+        check(!holdsGameFiles(withTypes(item("/Users/x/GitHub/daggerpad/Library", .workspace, gib), [(".gbc", 30_000)]))
+              && holdsGameFiles(withTypes(item("/Users/x/GitHub/a/work", .workspace, gib), [(".cue", 2_000), (".bin", 600 << 20)]))
+              && !holdsGameFiles(withTypes(item("/Users/x/GitHub/a/build", .workspace, gib), [(".cue", 2_000), (".bin", 70_000)]))
+              && !holdsGameFiles(withTypes(item("/Users/x/GitHub/a/build", .workspace, gib), [(".cue", 2_000)])),
+              "a folder of tiny .gbc files isn't game data; a .cue sheet is with disc-size tracks, and isn't on its own or beside a build's small .bin files")
         check(gameDataInside(walk + "/plain", limit: 1) == .unchecked, "a folder too big to look through in time is reported as unchecked, so it's left out")
         // A second look: only folders are flagged as possibly holding game files, and 32 KiB ROMs count.
         make("mixed/run/a.txt", file: true); make("mixed/notes.txt", file: true)
@@ -837,33 +840,90 @@ import Foundation
         check(runWhy.hasPrefix("May hold game files") && !notesWhy.hasPrefix("May hold game files") && notesWhy != "missing",
               "beside game files, a folder is flagged as possibly holding them and a plain file isn't")
         check(countsAsGameFile(".gb", averageBytes: 32 << 10) && !countsAsGameFile(".gb", averageBytes: 20_000), "a 32 KiB Game Boy ROM counts; smaller files with ROM endings don't")
+        // A fourth look. Folders tools fill use ref-style names for their own things; game files in them still count.
+        make("proj/node_modules/pkg/references/r.js", file: true); make("cxx/arm64/_deps/freetype-src/docs/reference/index.html", file: true)
+        make("dotnet/obj/Release/net8.0/ref/App.dll", file: true); make("bundled/libs/freetype/docs/reference/index.html", file: true)
+        make("cmake/CMakeFiles/game.dir/Users/x/proj/ref/a.o", file: true); make("skill/.claude/skills/pdf/references/forms.md", file: true)
+        check(gameDataInside(walk + "/proj/node_modules") == .none && gameDataInside(walk + "/proj/node_modules/pkg") == .none && gameDataInside(walk + "/cxx") == .none
+              && gameDataInside(walk + "/dotnet") == .none && gameDataInside(walk + "/dotnet/obj") == .none && gameDataInside(walk + "/bundled") == .none
+              && gameDataInside(walk + "/cmake") == .none && gameDataInside(walk + "/skill") == .none,
+              "a ticked node_modules, fetched dependencies, .NET's obj/ref, CMakeFiles, a library's docs/reference and a skill's references aren't a project's ref folder")
+        make("emu/tests/roms/Zelda.z64", file: true); make("emu2/vendor/ref/keep.dat", file: true); make("emu3/docs/artifacts/ref/keep.dat", file: true)
+        check(gameDataInside(walk + "/emu") == .found("1 game ROM (.z64)") && gameDataInside(walk + "/emu2") == .none && gameDataInside(walk + "/emu3") == .found("a ref folder"),
+              "a ROM inside a tests folder still counts, and so does a ref folder under docs that isn't the reference manual")
+        // A .cue sheet is the disc only with its tracks beside it; then the tracks are game files too.
+        make("flac/test/cuesheets/a.cue", file: true); make("flac/test/cuesheets/b.cue", file: true); make("flac/build/CMakeDetermineCompilerABI_C.bin", file: true)
+        make("ps1/disc/Game.cue", file: true); make("ps1/disc/Game (Track 1).bin", file: true); make("fw/firmware.bin", file: true)
+        check(gameDataInside(walk + "/flac") == .none && gameDataInside(walk + "/ps1") == .found("1 disc image (.cue)")
+              && gameDataInside(walk + "/ps1/disc/Game (Track 1).bin") == .found("1 disc image (.cue)") && gameDataInside(walk + "/ps1/disc/Game.cue") == .found("1 disc image (.cue)")
+              && gameDataInside(walk + "/fw/firmware.bin") == .none && gameDataInside(walk + "/flac/test/cuesheets/a.cue") == .none,
+              "a .cue sheet counts with a track beside it, the track counts too, and test sheets with no disc don't block a build folder")
+        var discFolder = item(walk + "/ps1/disc", .workspace, 2 * gib); discFolder.latestModifiedAt = sixtyDaysAgo
+        discFolder = withTypes(discFolder, [(".cue", 2_000), (".bin", 2 * gib)], children: [ChildSummary(name: "Game (Track 1).bin", directory: false, identity: "t", bytes: gib, modifiedAt: sixtyDaysAgo),
+                                                                                         ChildSummary(name: "notes.txt", directory: false, identity: "n", bytes: 300 << 20, modifiedAt: sixtyDaysAgo)])
+        let discOffered = suggestions([discFolder], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
+        check(discOffered.map(\.name) == ["notes.txt"], "beside a .cue sheet, a disc's track is never offered on its own")
+        // A scan lumps kinds past the first 63 together, but never a game file's.
+        try? FileManager.default.createDirectory(atPath: walk + "/many/src", withIntermediateDirectories: true)
+        for index in 0..<400 { FileManager.default.createFile(atPath: walk + "/many/src/file\(index).ext\(index)", contents: Data([1])) }
+        make("many/src/zz-last/Mario.Z64", file: true)
+        let manyKinds = TreeMeasure.measure(Classifier.profile(path: walk + "/many", home: "/fixture", readMetadata: false), preferences: Preferences(), cancellation: Cancellation(), activity: [], activityAvailable: false)
+        let manyTypes: [FileTypeSummary] = manyKinds.contents?.fileTypes ?? []
+        let lumped = manyTypes.contains { (t: FileTypeSummary) in t.kind == "Other extensions" }, romSeen = manyTypes.contains { (t: FileTypeSummary) in t.kind == ".z64" && t.files == 1 }
+        check(lumped && romSeen && gameFiles(manyKinds)?.hasPrefix("1 game ROM (.z64)") == true, "a ROM in a folder with more than 63 kinds of file is still seen by the scan")
+        check(!holdsGameFiles(withTypes(item("/Users/x/Library/Developer/Xcode/DerivedData/Game-abc", .buildOutput, gib), [(".iso", gib)])),
+              "Xcode's DerivedData isn't flagged at the scan, since the check before copying doesn't look through it either")
         // Folders macOS keeps private need Full Disk Access; the scan result says that instead of "couldn't be read".
         var privateItem = item("/fixture/private-cache", .installCache, nil, .inaccessible); privateItem.diagnostic = "Operation not permitted"
-        check(scanOutcome(record("private", [cache, privateItem]), grew: 0) == "Scanned 1 folder · 1 need Full Disk Access"
-              && record("private", [cache, privateItem]).resultSummary == "1 folder scanned · 1 need Full Disk Access",
+        var privateTwo = privateItem; privateTwo.profile.path = "/fixture/private-cache-2"
+        check(scanOutcome(record("private", [cache, privateItem]), grew: 0) == "Scanned 1 folder · 1 needs Full Disk Access"
+              && record("private", [cache, privateItem]).resultSummary == "1 folder scanned · 1 needs Full Disk Access"
+              && scanOutcome(record("private", [cache, privateItem, privateTwo]), grew: 0) == "Scanned 1 folder · 2 need Full Disk Access"
+              && scanOutcome(record("private", [privateItem]), grew: 0) == "1 needs Full Disk Access",
               "folders macOS keeps private are reported as needing Full Disk Access, not as unreadable")
         // Updates: versions, GitHub's answer, checksums and the swap script.
         check(parseVersion("v0.28.0") == [0, 28, 0] && parseVersion("0.28") == [0, 28, 0] && parseVersion("windows-v0.1.3") == nil && parseVersion("v1.x") == nil,
               "release tags read as versions; a Windows tag doesn't")
         check(isNewer([0, 28, 0], than: [0, 27, 9]) && !isNewer([0, 27, 0], than: [0, 27, 0]) && !isNewer([0, 26, 9], than: [0, 27, 0]) && isNewer([1, 0, 0], than: [0, 99, 99]),
               "newer is compared number by number")
+        func releaseObject(_ tag: String, draft: Bool = false, assets: [String]) -> [String: Any] {
+            ["tag_name": tag, "draft": draft, "prerelease": false, "html_url": "https://github.com/c/r/releases/tag/" + tag,
+             "assets": assets.map { ["name": $0, "browser_download_url": "https://github.com/c/r/releases/download/" + tag + "/" + $0] }]
+        }
         func releaseJSON(_ tag: String, draft: Bool = false, assets: [String]) -> Data {
-            try! JSONSerialization.data(withJSONObject: ["tag_name": tag, "draft": draft, "prerelease": false, "html_url": "https://github.com/c/r/releases/tag/" + tag,
-                                                         "assets": assets.map { ["name": $0, "browser_download_url": "https://github.com/c/r/releases/download/" + tag + "/" + $0] }])
+            try! JSONSerialization.data(withJSONObject: releaseObject(tag, draft: draft, assets: assets))
         }
         let release = parseRelease(releaseJSON("v0.28.0", assets: ["Context-Cleaner-0.28.0.dmg", "SHA256SUMS.txt", "Context-Cleaner-demo.mp4"]))
-        check(release?.versionText == "0.28.0" && release?.dmg.lastPathComponent == "Context-Cleaner-0.28.0.dmg" && release?.sums?.lastPathComponent == "SHA256SUMS.txt",
+        check(release?.versionText == "0.28.0" && release?.dmg.lastPathComponent == "Context-Cleaner-0.28.0.dmg" && release?.sums.lastPathComponent == "SHA256SUMS.txt",
               "the latest release gives its version, its DMG and its checksum list")
         check(parseRelease(releaseJSON("v0.28.0", draft: true, assets: ["Context-Cleaner-0.28.0.dmg"])) == nil && parseRelease(releaseJSON("v0.28.0", assets: ["Other.dmg"])) == nil
               && parseRelease(releaseJSON("windows-v0.1.3", assets: ["Context-Cleaner-0.1.3-windows.zip"])) == nil && parseRelease(Data("{}".utf8)) == nil,
               "drafts, releases without the Mac DMG, Windows releases and nonsense are never offered")
+        // GitHub's "latest" can be a Windows release, so the list is read and the newest Mac release picked from it.
+        let listed = try! JSONSerialization.data(withJSONObject: [releaseObject("windows-v0.1.5", assets: ["Context-Cleaner-0.1.5-windows.zip", "SHA256SUMS.txt"]),
+                                                                  releaseObject("v0.29.0", assets: ["Context-Cleaner-0.29.0.dmg"]),
+                                                                  releaseObject("v0.27.0", assets: ["Context-Cleaner-0.27.0.dmg", "SHA256SUMS.txt"]),
+                                                                  releaseObject("v0.28.0", assets: ["Context-Cleaner-0.28.0.dmg", "SHA256SUMS.txt"])])
+        check(parseRelease(listed)?.versionText == "0.28.0" && parseRelease(releaseJSON("v0.28.0", assets: ["Context-Cleaner-0.28.0.dmg"])) == nil,
+              "from a list of releases the newest Mac release with a checksum list is picked; one without a checksum list is never offered")
         let sha = String(repeating: "a", count: 64)
         check(checksum(in: "\(sha)  Context-Cleaner-0.28.0.dmg\n", for: "Context-Cleaner-0.28.0.dmg") == sha && checksum(in: "\(sha) *Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == sha
               && checksum(in: "abc  Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil && checksum(in: "\(sha)  other.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil,
               "a checksum is read only for the file named, and only a full SHA-256")
-        let script = updateScript(pid: 99999, staged: "/tmp/it's new/Context Cleaner.app", target: "/Applications/Context Cleaner.app", relaunch: true)
+        let script = updateScript(pid: 99999, staged: "/tmp/it's new/Context Cleaner.app", target: "/Applications/Context Cleaner.app", build: "70", relaunch: true)
         check(shellEcho("/bin/sh", "sh -n -c " + shellQuoted(script) + " && echo ok").hasPrefix("ok") && script.contains("new='/tmp/it'\\''s new/Context Cleaner.app'"),
               "the swap script is valid shell, with paths quoted so an apostrophe can't break it")
+        // The swap replaces only the app that was running. Here another build sits at its place, so nothing changes.
+        func fakeApp(_ path: String, build: String) {
+            try? FileManager.default.createDirectory(atPath: path + "/Contents", withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: path + "/Contents/Info.plist", contents: Data("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleVersion</key><string>\(build)</string></dict></plist>".utf8))
+        }
+        let swapRoot = walk + "/swap it's here"
+        fakeApp(swapRoot + "/Context Cleaner.app", build: "72"); fakeApp(swapRoot + "/staged/Context Cleaner.app", build: "71")
+        _ = shellEcho("/bin/sh", updateScript(pid: 99999, staged: swapRoot + "/staged/Context Cleaner.app", target: swapRoot + "/Context Cleaner.app", build: "70", relaunch: false))
+        let afterSwap = (try? FileManager.default.contentsOfDirectory(atPath: swapRoot))?.sorted() ?? []
+        check(afterSwap == ["Context Cleaner.app", "staged"] && (try? String(contentsOfFile: swapRoot + "/Context Cleaner.app/Contents/Info.plist", encoding: .utf8))?.contains("<string>72</string>") == true,
+              "the swap leaves a different build at the app's place alone, and leaves nothing beside it")
         print("SUCCESS: \(count) overview checks; only a temporary fixture is written.")
     }
 }

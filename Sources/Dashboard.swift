@@ -731,6 +731,16 @@ struct FreeUpSummary: View {
                     if !review.isEmpty { HStack(spacing: 5) { Circle().fill(Verdict.check.tint).frame(width: 8, height: 8); Text("Review first \(byteLabel(review.reduce(Int64(0)) { $0 + $1.bytes }))").monospacedDigit() } }
                     Text("\(list.count) \(list.count == 1 ? "item" : "items")").foregroundStyle(.secondary)
                 }.font(.callout)
+                // What a shorter time adds, as in Free Up Space: on a filling disk, a month can hide most of it.
+                let shorter = model.shorterWindows(atLeastGiB: 0)
+                if !shorter.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(shorter, id: \.hours) { w in
+                            Button("Untouched for \(w.hours == 24 ? "1 day" : "1 week") adds \(byteLabel(w.bytes))") { model.showFreeUp(quietHours: w.hours) }
+                                .buttonStyle(.link).help("Opens Free Up Space listing what has sat untouched for \(quietPhrase(w.hours)) or longer")
+                        }
+                    }.font(.caption).monospacedDigit()
+                }
             }
             Spacer()
             Button { model.showFreeUp() } label: { Label("Free Up Space", systemImage: "arrow.right") }.buttonStyle(.borderedProminent)

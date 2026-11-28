@@ -161,6 +161,11 @@ import Foundation
               "an Android emulator goes with its .ini file, so Android Studio isn't left pointing at nothing")
         check(looksIrreplaceable("device-backups") && looksIrreplaceable("iphone-ballpad-backup-20260929") && looksIrreplaceable("phone-test-private.SU67mk") && looksIrreplaceable("SaveData")
               && !looksIrreplaceable("intermediates") && !looksIrreplaceable("kp071"), "backups, saves and private copies are recognized by name")
+        let backupDays = ["ipad-backups-20261114", "ipad-backups-20261119", "ipad-backups-20261115", "ipad-updates-20261120", "2026-11-25", "notes.txt"]
+        check(newerDatedSibling("ipad-backups-20261114", siblings: backupDays)?.name == "ipad-backups-20261119", "an older dated backup names the newest one of the same name beside it")
+        check(newerDatedSibling("ipad-backups-20261119", siblings: backupDays) == nil && newerDatedSibling("2026-10-18", siblings: backupDays) == nil
+              && newerDatedSibling("ipad-backups-20261399", siblings: ["ipad-backups-20261401"]) == nil,
+              "the newest backup, a folder named only for a date, and a name that isn't a real date have no newer one")
         let dex = Classifier.profile(path: "/Users/x/GitHub/kr/android/app/build/intermediates/project_dex_archive", home: "/Users/x", readMetadata: false)
         let parent = Classifier.profile(path: "/Users/x/GitHub/kr/android/app/build/intermediates", home: "/Users/x", readMetadata: false)
         check(dex.displayName == "kr · project_dex_archive in Android build intermediates" && parent.displayName == "kr · Android build intermediates" && dex.project == "kr",

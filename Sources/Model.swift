@@ -174,6 +174,13 @@ struct FolderRow: Identifiable {
             held.short = "Checking git…"
             value = held
         }
+        // An older dated backup with a newer one of the same name beside it, read from the folder it sits in.
+        let name = (path as NSString).lastPathComponent
+        if value.verdict == .check, m.profile.category == .backup || looksIrreplaceable(name),
+           let newer = newerDatedSibling(name, siblings: (try? FileManager.default.contentsOfDirectory(atPath: (path as NSString).deletingLastPathComponent)) ?? []) {
+            value.reason += " A newer backup with the same name, \(newer.name) from \(newer.date.formatted(.dateTime.month(.abbreviated).day())), sits beside it."
+            value.short = "Newer one beside it"
+        }
         adviceCache.value[m.profile.path] = AdviceEntry(observedAt: m.observedAt, bytes: m.allocatedBytes, state: m.state, advice: value)
         return value
     }
@@ -685,7 +692,7 @@ struct FolderRow: Identifiable {
         return baseMeasures().map { FolderRow(measurement: $0, policy: preferences.policy($0.profile.path), change: growthSummary($0.profile.path), advice: adviceFor($0), gone: gone.contains($0.profile.path)) }.filter { row in
             let p = row.measurement.profile
             if let categoryFilter, p.category != categoryFilter { return false }
-            guard search.isEmpty || (p.path + p.name + p.associatedApp + (p.project ?? "") + row.policy.tags.joined()).localizedCaseInsensitiveContains(search) else { return false }
+            guard search.isEmpty || (p.path + p.name + p.associatedApp + (p.project ?? "") + row.policy.tags.joined() + row.advice.short).localizedCaseInsensitiveContains(search) else { return false }
             return include(row, p)
         }
     }
@@ -736,6 +743,14 @@ struct FolderRow: Identifiable {
         let value = (items.count, items.reduce(Int64(0)) { $0 + (own[normalized($1.profile.path)] ?? 0) })
         totalsCache.value[verdict] = value
         return value
+    }
+    /// Review first by each folder's short reason ("Holds game files"), biggest first. Each byte counts once, for the
+    /// innermost folder, as in the tile, so the reasons add up to its total.
+    func reviewReasons() -> [(reason: String, count: Int, bytes: Int64)] {
+        let own = exclusiveBytes(Verdict.allCases.flatMap { verdictGroups[$0] ?? [] })
+        return Dictionary(grouping: verdictGroups[.check] ?? []) { adviceFor($0).short }
+            .map { (reason: $0.key, count: $0.value.count, bytes: $0.value.reduce(Int64(0)) { $0 + (own[normalized($1.profile.path)] ?? 0) }) }
+            .sorted { $0.bytes > $1.bytes }
     }
     private func include(_ row: FolderRow, _ p: FolderProfile) -> Bool {
         // Folders that are gone leave every list. Kept and turned-off folders live in their own view.

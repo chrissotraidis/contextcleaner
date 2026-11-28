@@ -54,3 +54,17 @@ Feedback from a full scan with 0.20.0. All addressed in 0.21.0; see the [changel
 30. **The banner at the bottom** after every copy, which always needs closing. **Done:** gone; the button says what it copied, and one quiet line in the footer follows the items to the Trash. History records every command.
 31. **Tick boxes in Folders.** Shift- and Command-click aren't obvious. **Done:** a tick box on every row.
 32. **Be open about what a scan does.** Developers will want to know. **Done:** the first launch opens the scan sheet with **What a scan does**: what it reads, the read-only tools it runs (git, lsof, simctl), what it saves and where, what it never does (open, change or delete files, use the network), and when macOS asks.
+
+
+# Improvements from the 2026-11-28 review
+
+A review of 0.28.0 on a 3.63 TiB disk with 45 GiB free, filling by about 25 GiB a day, mostly with Codex worktrees and private work. The question was how to find more to remove and decide faster on what Context Cleaner can't call safe. 33–35 were addressed in 0.29.0; 36–40 are open.
+
+33. **The Overview hides most of it behind the untouched time.** At 3 months its card said 4 GiB; a week adds 514 GiB. **Done:** the card says what 1 week and 1 day add, one click from Free Up Space.
+34. **Review first is 1.19 TiB in 545 folders, with no sense of why.** **Done:** with Review first chosen, the Folders panel groups it by reason with counts and sizes; a click lists only that reason.
+35. **Older dated backups read as the only copy.** ipad-backups-20261114 and -20261115 sit beside ipad-backups-20261119. **Done:** "Newer one beside it", with the newer one named on the card.
+36. **Copies look like originals.** The same iPad app backups sit in three places (Documents/Codex/2026-10-18 and two ipad-backups folders), and about 220 GiB of files 64 MiB or bigger in Codex and project folders are identical copies of files elsewhere. A check by size, then content, could say "also in …" for a Review first folder.
+37. **A little game data holds back a lot.** About 333 GiB in 31 folders is held back by about 30 GiB of game files: ipad-backups-20261114 is 54.6 GiB held by 114 MiB of ROMs. In ipad-backups-20261119, 55 of 80 game files are identical to one in a project's ref folder. A game file with an identical copy in a ref folder could stop holding its folder back.
+38. **One project, dozens of worktrees.** KartPad has 44 worktrees, one used today. A view by project ("keep the one in use") would turn 44 decisions into one.
+39. **Ignored never comes back.** Ignored by you is 721 GiB; OpenEmu (331 GiB) and CrossOver (221 GiB) haven't changed in two months, and their sizes are two months old.
+40. **Everything else is 1.18 TiB.** Its biggest parts here are ~/Movies (134 GiB), apps in /Applications (118 GiB), /Library/Blizzard (63 GiB), Counterpart's cache (42 GiB) and Signal (24 GiB).

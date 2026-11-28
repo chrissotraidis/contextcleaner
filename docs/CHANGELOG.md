@@ -2,6 +2,15 @@
 
 What changed in each release. Each version's [validation record](validation) says what was checked, and on what.
 
+## 0.29.0 (built, not published)
+
+Seeing what's left to decide, on a disk with 45 GiB free.
+
+- **The Overview says what a shorter time adds.** Its Free Up Space card counted only what had sat untouched for the chosen time: here 4 GiB at 3 months, while Codex work from the last few weeks filled the disk. It now adds "Untouched for 1 week adds 514 GiB" and "1 day adds…", one click from Free Up Space at that time, as Free Up Space itself already did.
+- **Review first says why, in groups.** With Review first chosen in Folders, the panel lists the reasons behind its 1.19 TiB, each with its count and size and every byte counted once, as in the tile: here Holds game files 272 GiB in 34 folders, Whole computer 248 GiB, Not in git 168 GiB. Click one to list only those folders. Search now matches a folder's reason too.
+- **An older dated backup points at the newer one.** A backup named for its date (ipad-backups-20261114) with a newer one of the same name beside it (ipad-backups-20261119) reads "Newer one beside it", and its card names the newer one and its date. It's still Review first and still never ticked for you; game files inside still keep it out of any command.
+- Validation: 473 checks pass, two of them new for dated backups. The installed build showed the new card links, reasons and backup note on this Mac's own scans.
+
 ## 0.28.0 and Windows 0.1.5
 
 Game files stay put, Context Cleaner keeps itself up to date, and every row says what it is. On the Mac and on Windows.

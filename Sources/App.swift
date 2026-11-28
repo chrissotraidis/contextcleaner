@@ -208,7 +208,7 @@ struct MainView: View {
                 }
                 HStack(spacing: 12) {
                     let hidden = model.gone.isEmpty || model.locationFilter == .excluded ? "" : " · \(model.gone.count) \(model.gone.count == 1 ? "folder" : "folders") no longer on disk \(model.gone.count == 1 ? "is" : "are") hidden"
-                    Text((model.search.isEmpty ? model.locationFilter.explanation : "\(model.rows.count) \(model.rows.count == 1 ? "match" : "matches") for “\(model.search)” in folder names, apps, projects and tags") + hidden).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Text((model.search.isEmpty ? model.locationFilter.explanation : "\(model.rows.count) \(model.rows.count == 1 ? "match" : "matches") for “\(model.search)” in folder names, apps, projects, tags and reasons") + hidden).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if model.locationFilter == .inside {
                         Button("List Them in Free Up Space") { model.showFreeUp(quietHours: 168) }.controlSize(.small)
@@ -233,7 +233,7 @@ struct MainView: View {
         } else if model.section == .needsAttention {
             blockedBanner
         } else if !model.search.isEmpty {
-            Text("\(model.rows.count) \(model.rows.count == 1 ? "match" : "matches") for “\(model.search)” in folder names, apps, projects and tags").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
+            Text("\(model.rows.count) \(model.rows.count == 1 ? "match" : "matches") for “\(model.search)” in folder names, apps, projects, tags and reasons").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
         }
         // In the lists with tick boxes the bar is always there, so ticking a second row never moves the rows under the pointer.
         if model.section == .needsAttention ? model.selectionSummary != nil : !model.rows.isEmpty { selectionBar }
@@ -571,6 +571,24 @@ struct MainView: View {
             if !growers.isEmpty {
                 Text("Grew since the scan before").font(.headline)
                 ForEach(Array(growers), id: \.id) { row in summaryRow(row.measurement.profile, value: signedBytes(row.change.delta ?? 0), tint: .growing) }
+            }
+            // Review first by reason: one click lists only the folders with that reason, through search.
+            if answer == .check {
+                let reasons = model.reviewReasons()
+                if reasons.count > 1 {
+                    Text("Why they need a look").font(.headline)
+                    ForEach(reasons.prefix(8), id: \.reason) { item in
+                        Button { model.search = item.reason } label: {
+                            HStack(spacing: 8) {
+                                Text(item.reason).lineLimit(1)
+                                Spacer()
+                                Text("\(item.count)").foregroundStyle(.secondary)
+                                Text(byteLabel(item.bytes)).frame(minWidth: 72, alignment: .trailing)
+                            }.font(.callout).monospacedDigit().contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("Lists only the \(item.count) \(item.count == 1 ? "folder" : "folders") marked \(item.reason)")
+                    }
+                    if reasons.count > 8 { Text("and \(reasons.count - 8) more reasons").font(.caption).foregroundStyle(.secondary) }
+                }
             }
         }
         if !rows.isEmpty && model.section != .needsAttention {

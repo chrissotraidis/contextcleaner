@@ -483,6 +483,23 @@ func looksIrreplaceable(_ name: String) -> Bool {
     if n.hasPrefix("deriveddata") || n.hasPrefix("derived-") || n.hasPrefix("derived_") || n.hasSuffix("-derived") { return false }
     return ["backup", "back-up", "recovery", "save", "private", "signing", "keychain", "secret", "credential", "provisioning"].contains { n.contains($0) }
 }
+/// A folder named for its date (ipad-backups-20261114) and the newest folder beside it with the same name and a later
+/// date (ipad-backups-20261119). Names that are only a date, such as Codex's day folders, never count.
+func newerDatedSibling(_ name: String, siblings: [String]) -> (name: String, date: Date)? {
+    func dated(_ name: String) -> (stem: String, date: Date)? {
+        guard let range = name.range(of: #"20\d\d-?\d\d-?\d\d"#, options: .regularExpression) else { return nil }
+        let digits = name[range].filter(\.isNumber)
+        var parts = DateComponents()
+        parts.year = Int(digits.prefix(4)); parts.month = Int(digits.dropFirst(4).prefix(2)); parts.day = Int(digits.suffix(2))
+        let stem = name.replacingCharacters(in: range, with: "#")
+        guard stem.contains(where: \.isLetter), parts.isValidDate(in: Calendar(identifier: .gregorian)),
+              let date = Calendar(identifier: .gregorian).date(from: parts) else { return nil }
+        return (stem, date)
+    }
+    guard let own = dated(name) else { return nil }
+    return siblings.compactMap { sibling in dated(sibling).flatMap { $0.stem == own.stem && $0.date > own.date ? (sibling, $0.date) : nil } }
+        .max { $0.date < $1.date }
+}
 /// Folder names projects use for files you supply to build them: original game data, disc files, assets you own.
 /// Git doesn't keep them and no tool downloads them again, so they're never offered for the Trash.
 let originalsNames: Set<String> = ["ref", "refs", "reference", "references", "original", "originals", "roms", "isos", "gamedata", "game-data"]

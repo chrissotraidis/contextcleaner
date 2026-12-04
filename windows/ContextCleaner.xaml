@@ -539,6 +539,7 @@
                       <RadioButton x:Name="OrderBig" Style="{StaticResource Seg}" Content="Biggest first" GroupName="order"/>
                       <RadioButton x:Name="OrderOld" Style="{StaticResource Seg}" Content="Oldest first" GroupName="order" ToolTip="What has sat untouched longest goes on top"/>
                       <RadioButton x:Name="OrderKind" Style="{StaticResource Seg}" Content="By kind" GroupName="order"/>
+                      <RadioButton x:Name="OrderProject" Style="{StaticResource Seg}" Content="By project" GroupName="order" ToolTip="A Codex worktree goes with the repository it came from"/>
                     </StackPanel>
                   </Border>
                   <Border Style="{StaticResource SegBox}" Margin="0,0,16,8" ToolTip="Leaves out smaller items">

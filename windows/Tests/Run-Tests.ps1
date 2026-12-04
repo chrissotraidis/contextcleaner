@@ -263,6 +263,28 @@ $gs = [pscustomobject]@{ projectRoots = @(); tracked = @(); ignored = @(); scann
 $moveItem = [pscustomobject]@{ Path = "$g\rom"; Latest = [datetime]::UtcNow.AddDays(1); Rule = $null }
 Check 'the mover leaves out an item holding game files; the window''s quick plan leaves the look to it' ((Test-CCStillOffered $moveItem $gs @()) -eq 'Holds 1 game file (.v64)' -and (Test-CCStillOffered $moveItem $gs @() -Quick) -ne 'Holds 1 game file (.v64)') ([string](Test-CCStillOffered $moveItem $gs @()))
 Check 'roms, isos and gamedata folders are kept like ref' ((@('roms', 'isos', 'gamedata') | Where-Object { $script:OriginalsNames -contains $_ }).Count -eq 3)
+# 0.1.6: game files that can be had again hold nothing back: copies of ones in a project's ref folder, and build output of a
+# project whose ref folder stays. A project's own ref folder, and any other game file, still do. As on the Mac.
+$k = Join-Path $work 'kept'
+function Put([string]$Relative, [byte]$Byte) { $p = Join-Path $k $Relative; New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null; [IO.File]::WriteAllBytes($p, [byte[]](,$Byte * 65536)) }
+Put 'GitHub\proj\ref\Game.z64' 7; Put 'GitHub\proj\build\macos\Game.z64' 9
+Put 'Backups\app1\GameData\Game.z64' 7; Put 'Backups\app2\Other.z64' 8
+Put 'wt\proj-x\build\Game.z64' 9; Put 'wt\proj-x\ref\Game.z64' 7; Put 'GitHub\loose\build\Game.z64' 9
+[IO.File]::WriteAllText("$k\wt\proj-x\.git", ('gitdir: ' + ("$k\GitHub\proj" -replace '\\', '/') + '/.git/worktrees/proj-x'))
+$kept = [ContextCleaner.KeptGames]::new([string[]]@("$k\GitHub"), "$k\wt")
+function KeptLook([string]$Inside) { [ContextCleaner.Disk]::FindGameData("$k\$Inside", 1000000, 20000, $kept) }
+Check 'a game file identical to one in a project''s ref folder holds nothing back' ($null -eq (KeptLook 'Backups\app1')) ([string](KeptLook 'Backups\app1'))
+Check 'a different game file of the same size still does' ((KeptLook 'Backups') -eq '1 game file (.z64)') ([string](KeptLook 'Backups'))
+Check 'build output of a project whose ref folder stays can go, in the project and in its worktrees' ($null -eq (KeptLook 'GitHub\proj\build') -and $null -eq (KeptLook 'wt\proj-x\build')) ([string](KeptLook 'wt\proj-x\build'))
+Check 'a project''s own ref folder, and a project or worktree holding one, still count' ((KeptLook 'wt\proj-x') -eq 'a ref folder' -and (KeptLook 'GitHub\proj') -eq 'a ref folder' -and (KeptLook 'GitHub\proj\ref\Game.z64') -eq 'a game file (.z64)') ((KeptLook 'wt\proj-x') + ' / ' + (KeptLook 'GitHub\proj'))
+Check 'build output of a project with no ref folder still counts' ((KeptLook 'GitHub\loose\build') -eq '1 game file (.z64)') ([string](KeptLook 'GitHub\loose\build'))
+Check 'without ref folders known, the look is as before' (([ContextCleaner.Disk]::FindGameData("$k\Backups\app1", 1000000, 20000)) -eq 'a GameData folder')
+$keptItem = New-TestItem 'codex-task' 60 "$k\GitHub\proj\build"; Resolve-CCAnswer $keptItem (& $place 'codex-task') $null $null; $keptItem.GameFiles = 1; $keptItem.GamesKept = $true; Set-CCGameAnswer $keptItem
+Check 'a folder whose game files can all be had again isn''t held back, and says why' (-not (Test-CCHoldsGameData $keptItem) -and $keptItem.Reason -ne 'Holds game files' -and $keptItem.Evidence -like '*copies of ones kept in a ref folder*') ($keptItem.Reason)
+$projects = [pscustomobject]@{ projectRoots = @("$k\GitHub") }
+Check 'By project puts a Codex worktree with the repository it came from' ([ContextCleaner.KeptGames]::CheckoutOf("$k\wt\proj-x") -eq "$k\GitHub\proj" -and (Get-CCProjectName "$k\GitHub\loose\build" $projects) -eq 'loose' -and $null -eq (Get-CCProjectName "$k\Backups\app1" $projects))
+Check 'Codex task folders are told from Codex''s own' ((Test-CCCodexTaskArea 'release-work') -and (Test-CCCodexTaskArea 'issue-investigations') -and -not (Test-CCCodexTaskArea 'memories') -and -not (Test-CCCodexTaskArea 'sessions'))
+Check 'Rust toolchains are a package cache' ([bool]($script:CacheEntries | Where-Object { $_.Path -like '*\.rustup\toolchains' }))
 
 # A second look: a game file on its own counts, small ROMs count, and the mover skips caches a tool owns.
 [IO.File]::WriteAllBytes("$g\Melee.iso", (New-Object byte[] (64KB)))

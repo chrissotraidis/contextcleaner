@@ -1111,7 +1111,7 @@ function Update-Status {
     if ($script:ScanData) {
         $growing = @($script:Items | Where-Object { $_.Growing }).Count
         $ui.Status.Text = 'Scanned ' + [ContextCleaner.Format]::Ago((ConvertTo-CCUtc $script:ScanData.FinishedAt)).ToLower() + ' · ' + (Plural $script:Items.Count 'folder' 'folders') + $(if ($growing) { ' · ' + $growing + ' growing' } else { '' })
-    } else { $ui.Status.Text = 'Not scanned yet. Choose Scan; it reads sizes and dates only.' }
+    } else { $ui.Status.Text = 'Not scanned yet. Choose Scan; it reads sizes and dates and changes nothing.' }
 }
 function Update-Views {
     Update-Badges; Update-Status

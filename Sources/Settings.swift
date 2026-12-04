@@ -109,7 +109,7 @@ struct ScanningSettings: View {
                 action("New folders", "Finds new project, cache and device folders without measuring them. " + (model.preferences.lastDiscovery.map { "Last looked \($0.formatted(.relative(presentation: .named)))." } ?? ""),
                        symbol: "folder.badge.plus", button: "Look Now") { model.discover() }
             } header: { Text("Scan now") } footer: {
-                Text("Scans only read folder sizes and dates. They never open, change or delete files.").font(.caption).foregroundStyle(.secondary)
+                Text("Scans read folder sizes and dates, and read a game file only to compare it with one of the same size in a project's ref folder. They never change or delete files.").font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 DisclosureGroup("Limits for very large folders", isExpanded: $advanced) {
@@ -312,7 +312,7 @@ struct ScanPlanView: View {
                 Text(lastFull.map { "Last full scan \($0.finishedAt.formatted(.relative(presentation: .named))) · took \(elapsedLabel($0.finishedAt.timeIntervalSince($0.startedAt)))" } ?? "No full scan yet")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text("Measures how much space each place below takes and when it was last used, so the answers stay current. It only reads: nothing is opened, changed or deleted.")
+            Text("Measures how much space each place below takes and when it was last used, so the answers stay current. It only reads: nothing is changed or deleted.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 9) {
                 ForEach(groups) { group in
@@ -358,10 +358,10 @@ struct ScanPlanView: View {
             }.padding(16).background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
             DisclosureGroup(isExpanded: $showHow) {
                 VStack(alignment: .leading, spacing: 8) {
-                    fact("doc.text.magnifyingglass", "Reads", "The names, sizes and last-changed dates of files in the places above, plus a few small metadata files such as git's pointers and Ollama's manifests. It doesn't read what's in your files, and it leaves iCloud files that aren't downloaded in iCloud.")
+                    fact("doc.text.magnifyingglass", "Reads", "The names, sizes and last-changed dates of files in the places above, plus a few small metadata files such as git's pointers and Ollama's manifests. It doesn't read what's in your files, except a game file (a disc image or ROM) with a file of the same size in a project's ref folder, which it reads to see if the two are the same. It leaves iCloud files that aren't downloaded in iCloud.")
                     fact("terminal", "Runs, read-only", "git (status, log, rev-list and similar) in project folders, to see what's committed and pushed, with no fetch. lsof, to see which apps have files open. xcrun simctl list, for simulators.")
                     fact("internaldrive", "Saves", "Paths, sizes and dates, on this Mac only, in ~/Library/Application Support/Context Cleaner.")
-                    fact("hand.raised", "Never touches", "Your files are never opened, changed, moved or deleted, and nothing about them goes over the network. The only network use is a daily check of GitHub for a newer Context Cleaner, which you can turn off in Settings. The Trash commands it copies run only when you paste them.")
+                    fact("hand.raised", "Never touches", "Your files are never changed, moved or deleted, and nothing about them goes over the network. The only network use is a daily check of GitHub for a newer Context Cleaner, which you can turn off in Settings. The Trash commands it copies run only when you paste them.")
                     fact("lock", "Asks", "macOS may ask before it reads other apps' data or your Documents; the scan waits for your answer. Full Disk Access, in Settings, skips the questions.")
                     Text("Steps: it looks for new folders in these places, measures each one, four at a time, then compares with the last scan and updates every answer. Only these places, not your whole disk. You can stop at any time.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

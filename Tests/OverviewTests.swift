@@ -859,6 +859,9 @@ import Foundation
               && gameDataInside(walk + "/cmake") == .none && gameDataInside(walk + "/skill") == .none,
               "a ticked node_modules, fetched dependencies, .NET's obj/ref, CMakeFiles, a library's docs/reference and a skill's references aren't a project's ref folder")
         make("emu/tests/roms/Zelda.z64", file: true); make("emu2/vendor/ref/keep.dat", file: true); make("emu3/docs/artifacts/ref/keep.dat", file: true)
+        make("dotnet8/packs/Microsoft.NETCore.App.Ref/8.0.31/ref/net8.0/System.dll", file: true); make("dotnet8/sdk/8.0.425/ref/a.dll", file: true)
+        check(gameDataInside(walk + "/dotnet8") == .none && gameDataInside(walk + "/dotnet8/sdk/8.0.425/ref") == .none,
+              ".NET's ref folders, each in a folder named for a version number, aren't a project's ref folder")
         check(gameDataInside(walk + "/emu") == .found("1 game ROM (.z64)") && gameDataInside(walk + "/emu2") == .none && gameDataInside(walk + "/emu3") == .found("a ref folder"),
               "a ROM inside a tests folder still counts, and so does a ref folder under docs that isn't the reference manual")
         // A .cue sheet is the disc only with its tracks beside it; then the tracks are game files too.

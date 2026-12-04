@@ -2,6 +2,18 @@
 
 What changed in each release. Each version's [validation record](validation) says what was checked, and on what.
 
+## 0.30.0 and Windows 0.1.6 (built, not published)
+
+Finding what can really go, on a disk with 37 GiB free. On the Mac and on Windows.
+
+- **Copies and build output of game files can go; originals never.** Since 0.28 any folder holding a ROM or disc image was held back, wherever it was. Here that kept BlueWake 0.12's 17 GiB build folder, DarkPad's 13 GiB work folder and every app in a 150 GiB iPad backup out of every command. Context Cleaner now reads the ref folders of your projects in ~/GitHub and ~/Developer, and a game file stops holding its folder back when one of them holds a byte-for-byte copy (the same size, then the same SHA-256), or when it sits in build output (build, generated, out, dist, obj, .cxx, …-build) of a project whose ref folder stays. A Codex worktree's project is read from its .git file. A project's own ref folder is never moved, nor anything holding one outside build output, and a game file with neither a copy nor a build behind it holds its folder back as before. The look runs in the background after a scan, four folders at a time, and again in full before a command is copied. Free Up Space no longer lists an item known to hold a game file with no copy, since a command would leave it out. Here, at 1 week, Nothing lost went from 79.8 GiB to 128.1 GiB; in the iPad backup 30 of 41 game files are copies, and the other 11 (a Melee disc, patched and modded ROMs) hold their folders back. .NET's own ref folders (packs/…/8.0.31/ref) no longer count as a project's.
+- **By project.** Free Up Space groups by project: a Codex worktree goes with the repository it came from, and each group says how many worktrees the project has and when the newest was used ("kartpad 43 worktrees, newest used 5 days ago"), with its own tick box.
+- **More places.** Apps' caches in ~/Library/Caches (here Counterpart's 42 GiB of models and prompt cache, browsers, MacWhisper; Apple's own are left alone), Rust toolchains and Cargo's registry, Context Cleaner's own builds from source, folders Codex tasks left right in ~/.codex (release-work, issue-investigations, …-evidence) and a task's work in its visualization folder (12.5 GiB here). Movies, Music and Pictures stay out.
+- **A copy that leaves out what changed can be put right.** "Left out 1: 1 changed since the scan" now comes with Scan It Again and Copy, which scans only the folders those items are in, then copies the command again for everything ticked. A game file with no copy in a ref folder says so.
+- **Windows 0.1.6, the same.** The scan and the mover use the ref folders under each project root the same way; Free Up Space has By project; Codex task folders, a task's visualization work and Rust toolchains are places; a move that leaves items out because they changed offers Scan Again and Move.
+- **What a scan reads.** To tell a copy from an original, it reads a disc image or ROM when a project's ref folder has a file of the same size. README, SECURITY.md and the first-launch facts say so.
+- Validation: see the [validation record](validation/Final%20validation%200.30.0.md).
+
 ## 0.29.0 (built, not published)
 
 Seeing what's left to decide, on a disk with 45 GiB free.

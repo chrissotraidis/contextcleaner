@@ -303,6 +303,8 @@ foreach ($f in 'flac\CMakeDetermineCompilerABI_C.bin', 'ps1\disc\Game (Track 1).
 function Look([string]$Inside) { [ContextCleaner.Disk]::FindGameData("$g\$Inside", 1000000, 20000) }
 $flagged = @('proj\node_modules', 'proj\node_modules\pkg', 'cxx', 'dotnet', 'dotnet\obj', 'bundled', 'skill' | Where-Object { Look $_ })
 Check 'a ticked node_modules, fetched dependencies, .NET''s obj\ref, a library''s docs\reference and a skill''s references aren''t a project''s ref folder' (-not $flagged) ($flagged -join ', ')
+New-Item -ItemType Directory -Force -Path (Join-Path $g 'dotnet8\packs\Microsoft.NETCore.App.Ref\8.0.31\ref'), (Join-Path $g 'dotnet8\sdk\8.0.425\ref') | Out-Null
+Check '.NET''s ref folders, each in a folder named for a version number, aren''t a project''s ref folder' ($null -eq (Look 'dotnet8') -and ([ContextCleaner.Disk]::Measure("$g\dotnet8", $null)).RefFolders -eq 0) ([string](Look 'dotnet8'))
 Check 'a ROM inside a tests folder still counts, and so does a ref folder under docs that isn''t the reference manual' ((Look 'emu') -eq '1 game file (.z64)' -and (Look 'emu3') -eq 'a ref folder') ((Look 'emu') + ' / ' + (Look 'emu3'))
 $noise = [ContextCleaner.Disk]::MeasureAll([string[]]@("$g\dotnet", "$g\cxx", "$g\emu3", "$g\flac", "$g\ps1"), [string[]]@())
 Check 'a scan doesn''t count those as ref folders either' ($noise[0].RefFolders -eq 0 -and $noise[1].RefFolders -eq 0 -and $noise[2].RefFolders -eq 1 -and ([ContextCleaner.Disk]::Measure("$g\dotnet", $null)).RefFolders -eq 0) ('' + $noise[0].RefFolders + '/' + $noise[1].RefFolders + '/' + $noise[2].RefFolders)

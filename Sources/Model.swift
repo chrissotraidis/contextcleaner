@@ -205,10 +205,15 @@ struct FolderRow: Identifiable {
         checkingGameCopies = true
         DispatchQueue.global(qos: .utility).async {
             KeptGameFiles.shared.refresh()
-            let found = targets.map { (path: $0.profile.path, seen: $0.observedAt, release: lookForGames($0.profile.path, limit: 5_000_000, seconds: 120, kept: .shared).release) }
+            // Four at a time, as a scan reads folders.
+            let turn = DispatchSemaphore(value: 4)
+            let releases = parallelMap(targets) { m -> GameRelease in
+                turn.wait(); defer { turn.signal() }
+                return lookForGames(m.profile.path, limit: 5_000_000, seconds: 120, kept: .shared).release
+            }
             DispatchQueue.main.async {
                 var copies = self.gameCopies
-                for item in found { copies[item.path] = item.release; self.gameCopiesSeen[item.path] = item.seen }
+                for (index, m) in targets.enumerated() { copies[m.profile.path] = releases[index]; self.gameCopiesSeen[m.profile.path] = m.observedAt }
                 self.gameCopies = copies
                 self.checkingGameCopies = false
             }

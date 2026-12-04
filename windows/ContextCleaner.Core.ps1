@@ -174,7 +174,18 @@ namespace ContextCleaner {
             if (parts.Length < 2) return false;
             string leaf = parts[parts.Length - 1], parent = parts[parts.Length - 2];
             return (leaf.Equals("reference", StringComparison.OrdinalIgnoreCase) || leaf.Equals("references", StringComparison.OrdinalIgnoreCase))
-                && (parent.Equals("docs", StringComparison.OrdinalIgnoreCase) || parent.Equals("doc", StringComparison.OrdinalIgnoreCase));
+                && (parent.Equals("docs", StringComparison.OrdinalIgnoreCase) || parent.Equals("doc", StringComparison.OrdinalIgnoreCase))
+                || IsVersionName(parent);
+        }
+        // A folder named for a version number, such as .NET's packs\Microsoft.NETCore.App.Ref\8.0.31\ref: a project keeps its
+        // own ref folder beside its source, never in one. As on the Mac.
+        static bool IsVersionName(string name) {
+            if (name.IndexOf('.') < 0) return false;
+            foreach (string part in name.Split('.')) {
+                if (part.Length == 0) return false;
+                foreach (char c in part) { if (!char.IsDigit(c)) return false; }
+            }
+            return true;
         }
 
         // Looks through a folder, at any depth, for game files or a ref-style folder, just before something is moved.

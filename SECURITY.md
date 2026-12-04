@@ -1,6 +1,6 @@
 # Security
 
-Context Cleaner reads folder sizes and dates, and copies Terminal commands you run yourself. It never deletes, moves or changes your files. Its only network use is checking GitHub once a day for a newer version of itself, which you can turn off in Settings › General › Updates.
+Context Cleaner reads folder sizes and dates, and copies Terminal commands you run yourself. To tell a copy of a game file from the original, it also reads a disc image or ROM that has a file of the same size in a project's ref folder, and compares the two by SHA-256. It never deletes, moves or changes your files. Its only network use is checking GitHub once a day for a newer version of itself, which you can turn off in Settings › General › Updates.
 
 ## What it's built to withstand
 

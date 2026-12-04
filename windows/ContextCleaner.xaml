@@ -417,7 +417,7 @@
             </StackPanel>
             <TextBox x:Name="SearchBox" Style="{StaticResource Search}" Tag="Search folders (Ctrl+F)" Width="250" Margin="0,0,8,0" VerticalAlignment="Center"/>
             <Button x:Name="StopButton" Visibility="Collapsed" Margin="0,0,8,0" ToolTip="Stop the scan (Esc)"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE71A;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,8,0"/><TextBlock Text="Stop"/></StackPanel></Button>
-            <Button x:Name="ScanButton" Style="{StaticResource AccentButton}" ToolTip="Scan your drive. Reads sizes and dates only (Ctrl+R)"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock Text="Scan"/></StackPanel></Button>
+            <Button x:Name="ScanButton" Style="{StaticResource AccentButton}" ToolTip="Scan your drive. Reads sizes and dates and changes nothing (Ctrl+R)"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock Text="Scan"/></StackPanel></Button>
             <Button x:Name="MoreButton" Style="{StaticResource IconButton}" Content="&#xE712;" Margin="4,0,0,0" ToolTip="More" AutomationProperties.Name="More">
               <Button.ContextMenu><ContextMenu>
                 <MenuItem x:Name="MenuExport" Header="Export Cleanup List…" Tag="&#xE9F9;" InputGestureText="Ctrl+E"/>
@@ -910,7 +910,7 @@
                   <Image x:Name="AboutIcon" Width="40" Height="40" Margin="0,0,16,0" VerticalAlignment="Top"/>
                   <StackPanel>
                     <TextBlock x:Name="SetVersion" FontWeight="SemiBold"/>
-                    <TextBlock Text="Context Cleaner never deletes files. It reads sizes and dates, and copies a command that moves what you tick to the Recycle Bin. Its only network use is the daily check for a newer version, which you can turn off above." Style="{StaticResource Caption}"/>
+                    <TextBlock Text="Context Cleaner never deletes files. It reads sizes and dates (and a game file, to compare it with one in a project's ref folder), and copies a command that moves what you tick to the Recycle Bin. Its only network use is the daily check for a newer version, which you can turn off above." Style="{StaticResource Caption}"/>
                     <TextBlock x:Name="SetDataText" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
                   </StackPanel>
                 </DockPanel>

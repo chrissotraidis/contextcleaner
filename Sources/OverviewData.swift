@@ -598,10 +598,12 @@ func gameCopyNote(_ release: GameRelease) -> String {
 /// inside them still count.
 let packageFolderNames: Set<String> = ["node_modules", "site-packages", "_deps", "deps", "cmakefiles", "third_party", "third-party", "thirdparty", "3rdparty",
                                        "vendor", "external", "externals", "extern", "contrib", "test", "tests", "obj", "pods", "skills"]
-/// A ref-style folder name that says nothing where it is: anything in a package folder, and docs/reference, which is
-/// the reference manual that ships with a library.
+/// A ref-style folder name that says nothing where it is: anything in a package folder; docs/reference, which is
+/// the reference manual that ships with a library; and one in a folder named for a version number, such as .NET's
+/// packs/Microsoft.NETCore.App.Ref/8.0.31/ref. A project keeps its own ref folder beside its source, never in one.
 func refNameIsNoise(_ lower: String, inPackages: Bool, parent: String) -> Bool {
     inPackages || ((lower == "reference" || lower == "references") && ["docs", "doc"].contains(parent.lowercased()))
+        || (parent.contains(".") && parent.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) })
 }
 /// What a check just before copying found inside a folder: nothing, game files or a ref-style folder, or that it was too
 /// big to walk in time, or that a folder in it couldn't be read.

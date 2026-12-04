@@ -61,7 +61,8 @@ struct Inventory {
             let root = entry.path(home: home)
             switch entry.kind {
             case .folder: add(root)
-            case .children: for folder in Coverage.roots(entry, home: home) where !preferences.excluded(folder) { for p in children(folder) { add(p) } }
+            // Apple's own folders (com.apple.… in ~/Library/Caches) are left alone.
+            case .children: for folder in Coverage.roots(entry, home: home) where !preferences.excluded(folder) { for p in children(folder) where !(p as NSString).lastPathComponent.hasPrefix("com.apple.") { add(p) } }
             case .projects, .workspaces:
                 for project in children(root) {
                     var st = stat(); guard lstat(project, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
@@ -78,6 +79,8 @@ struct Inventory {
         for folders in ignored { for p in folders { add(p) } }
         // Folders Codex tasks made right in your home folder: release checks, device backups, test runs.
         for p in codexMadeHomeFolders(home: home) { add(p) }
+        // Folders Codex tasks left right in ~/.codex, and a task's work in its visualization folder.
+        for p in codexTaskFolders(home: home) { add(p) }
         for p in preferences.customRoots where !preferences.excluded(p) { paths.insert(normalized(p)) }
         for (p, policy) in preferences.locations where policy.isWatched && !preferences.excluded(p) { paths.insert(normalized(p)) }
         let profiles = paths.map { path in
@@ -544,6 +547,20 @@ func codexMadeHomeFolders(home: String) -> [String] {
             guard !scanned.contains(where: { containsPath(path, $0) }) else { return false }
             return readProvenance(path).map(ids.contains) ?? false
         }
+}
+/// What Codex tasks left in ~/.codex beside Codex's own folders: each item in a task's own folder there (release-work,
+/// issue-investigations…), and a task's visualization folder (visualizations/<year>/<month>/<day>/<task>) when a task
+/// worked in it, which shows as folders inside. Codex's own folders, and visualization folders holding only files, aren't listed.
+func codexTaskFolders(home: String) -> [String] {
+    func folders(_ parent: String) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: parent)) ?? []).filter { !$0.hasPrefix(".") }.sorted().map { parent + "/" + $0 }.filter { path in
+            var st = stat(); return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+        }
+    }
+    let codex = home + "/.codex"
+    let areas = folders(codex).filter { isCodexTaskArea(($0 as NSString).lastPathComponent) }
+    let visualizations = folders(codex + "/visualizations").flatMap(folders).flatMap(folders).flatMap(folders).filter { !folders($0).isEmpty }
+    return areas.flatMap(folders) + visualizations
 }
 /// Whether this is one of the folders a Codex task made directly in your home folder. Learns Codex's provenance once per
 /// home folder and launch; a folder made later is recognized at the next scan.

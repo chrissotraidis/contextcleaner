@@ -770,14 +770,15 @@ struct StartPanel: View {
     /// The row ticked or unticked last, for Shift-click ranges.
     @State private var anchor: String?
     var body: some View {
-        let order = FreeUpOrder(rawValue: orderName) ?? .size, byKind = order == .kind
+        let order = FreeUpOrder(rawValue: orderName) ?? .size, grouped = order == .kind || order == .project
         let everything = model.suggestionList
         let list = atLeast > 0 ? everything.filter { $0.bytes >= Int64(atLeast) << 30 } : everything
         let free = list.filter(\.losesNothing), review = list.filter { !$0.losesNothing }
         // A filter that's emptied, by a scan or a cleanup, falls back to everything.
         let active: Bool? = filter == true && free.isEmpty || filter == false && review.isEmpty ? nil : filter
         let filtered = active.map { $0 ? free : review } ?? list
-        let groups = byKind ? kindGroups(filtered) : [KindGroup(kind: "", items: ordered(filtered, order))]
+        let groups = order == .kind ? kindGroups(filtered) : order == .project ? projectGroups(filtered) : [KindGroup(kind: "", items: ordered(filtered, order))]
+        let worktreeNotes = order == .project ? worktreeCounts() : [:]
         let shown = groups.flatMap(\.items)
         let chosen = list.filter { model.selectedSuggestions.contains($0.path) }
         let chosenBytes = chosen.reduce(Int64(0)) { $0 + $1.bytes }
@@ -810,9 +811,9 @@ struct StartPanel: View {
                 Spacer(minLength: 12)
                 Text("Sort").font(.callout).foregroundStyle(.secondary).fixedSize()
                 Picker("Sort", selection: $orderName) {
-                    Text("Biggest").tag(FreeUpOrder.size.rawValue); Text("Oldest").tag(FreeUpOrder.age.rawValue); Text("By kind").tag(FreeUpOrder.kind.rawValue)
+                    Text("Biggest").tag(FreeUpOrder.size.rawValue); Text("Oldest").tag(FreeUpOrder.age.rawValue); Text("By kind").tag(FreeUpOrder.kind.rawValue); Text("By project").tag(FreeUpOrder.project.rawValue)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                    .help("Biggest first, untouched longest first, or grouped by kind (build output, Codex scratch…), each group with its own tick box")
+                    .help("Biggest first, untouched longest first, or grouped by kind (build output, Codex scratch…) or by project (a worktree goes with its repository), each group with its own tick box")
             }
             // Filters by what removing costs, each with its count and size; an empty one isn't shown.
             HStack(spacing: 6) {
@@ -841,6 +842,10 @@ struct StartPanel: View {
                 Label("Still asking git about your projects. Folders only on this Mac (Not in git) join the list when it's done.", systemImage: "hourglass")
                     .font(.caption).foregroundStyle(Color.caution)
             }
+            if model.checkingGameCopies {
+                Label("Looking for copies of game files in your projects' ref folders. Folders holding only copies join the list when it's done.", systemImage: "hourglass")
+                    .font(.caption).foregroundStyle(Color.caution)
+            }
             // Select, total, copy: above the list, always in reach.
             HStack(spacing: 10) {
                 Toggle(isOn: Binding(get: { allTicked }, set: { on in
@@ -863,7 +868,7 @@ struct StartPanel: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(groups) { group in
-                        if byKind { groupHeader(group.kind, group.items) }
+                        if grouped { groupHeader(group.kind, group.items, note: worktreeNotes[group.kind]) }
                         ForEach(group.items) { row($0, in: shown) }
                     }
                 }.padding(.trailing, 6)
@@ -896,7 +901,23 @@ struct StartPanel: View {
         Dictionary(grouping: items, by: \.kind).map { KindGroup(kind: $0.key, items: $0.value) }
             .sorted { $0.items.reduce(Int64(0)) { $0 + $1.bytes } > $1.items.reduce(Int64(0)) { $0 + $1.bytes } }
     }
-    private func groupHeader(_ kind: String, _ items: [Suggestion]) -> some View {
+    /// Groups by project, biggest first, with what belongs to no project last.
+    private func projectGroups(_ items: [Suggestion]) -> [KindGroup] {
+        let none = "Not in a project"
+        return Dictionary(grouping: items) { projectName(of: $0.path) ?? none }.map { KindGroup(kind: $0.key, items: $0.value) }
+            .sorted { a, b in
+                if (a.kind == none) != (b.kind == none) { return b.kind == none }
+                return a.items.reduce(Int64(0)) { $0 + $1.bytes } > b.items.reduce(Int64(0)) { $0 + $1.bytes }
+            }
+    }
+    /// For each project, how many Codex worktrees it has and when the newest was last used: "46 worktrees, newest used yesterday".
+    private func worktreeCounts() -> [String: String] {
+        let trees = model.latest.filter { isWorktreeFolder($0.profile.path) && !model.gone.contains($0.profile.path) }
+        return Dictionary(grouping: trees) { projectName(of: $0.profile.path) ?? "" }.mapValues { trees in
+            "\(trees.count) \(trees.count == 1 ? "worktree" : "worktrees")" + (trees.compactMap(\.latestModifiedAt).max().map { ", newest used " + ageText($0) } ?? "")
+        }
+    }
+    private func groupHeader(_ kind: String, _ items: [Suggestion], note: String? = nil) -> some View {
         let selectable = items.filter { !$0.backup }
         let ticked = !selectable.isEmpty && selectable.allSatisfy { model.selectedSuggestions.contains($0.path) }
         let some = items.contains { model.selectedSuggestions.contains($0.path) }
@@ -907,6 +928,7 @@ struct StartPanel: View {
             })).toggleStyle(.checkbox).labelsHidden().disabled(selectable.isEmpty)
                 .help(selectable.isEmpty ? "Backups and items that may hold game files are ticked one at a time" : "Ticks every \(kind.lowercased()) item here" + (selectable.count < items.count ? " except backups and items that may hold game files" : ""))
             Text(kind).font(.callout.weight(.semibold)) + Text(some && !ticked ? "  some ticked" : "").font(.caption).foregroundColor(.secondary)
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
             Text(review == 0 ? "nothing lost" : review == items.count ? "review first" : "\(review) to review first").font(.caption)
                 .foregroundStyle(review == 0 ? Verdict.safe.tint : Verdict.check.tint)
             Spacer(minLength: 8)

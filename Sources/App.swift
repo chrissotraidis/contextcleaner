@@ -1040,7 +1040,7 @@ struct MainView: View {
                 SettingsLink { Text("Change…").font(.caption) }.buttonStyle(.link)
                 Spacer()
                 // The last Trash command, in one line until it's done or it expires after an hour. History keeps every one.
-                if let watch = model.trashWatch, !watch.expired { TrashWatchStatus(watch: watch) }
+                if let watch = model.trashWatch, !watch.expired { TrashWatchStatus(watch: watch, busy: model.running || model.inspecting || model.discovering) { model.scanChangedAndCopy() } }
                 else { Text("\(model.discovery.profiles.count) folders known · \(model.records.count) scans saved").font(.caption).foregroundStyle(.secondary) }
             }
         }.padding(.horizontal, 16).padding(.bottom, 10)
@@ -1345,11 +1345,20 @@ struct ReportPreview: View {
 /// After you copy a Move-to-Trash command: one line in the footer saying what's still waiting and what has left its place.
 struct TrashWatchStatus: View {
     let watch: CleanerModel.TrashWatch
+    /// Whether a scan can start now.
+    var busy = false
+    /// Scans again what was left out because it changed, then copies again.
+    var scanAgain: () -> Void = {}
     @AppStorage(terminalDefaultsKey) private var terminalID = ""
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
             Text(message).lineLimit(1).truncationMode(.tail)
+            let changed = watch.leftOut.values.filter { $0 == .changed }.count
+            if changed > 0 && watch.moved.isEmpty {
+                Button("Scan \(changed == 1 ? "It" : "These \(changed)") Again and Copy") { scanAgain() }.buttonStyle(.link).disabled(busy)
+                    .help("Scans only the folders \(changed == 1 ? "it's" : "they're") in, then copies the command again for everything you ticked")
+            }
             if watch.done { Button("Open Trash") { openTrash() }.buttonStyle(.link) }
             else if !watch.paths.isEmpty && watch.moved.isEmpty {
                 let terminal = chosenTerminal(terminalID)
@@ -1363,9 +1372,10 @@ struct TrashWatchStatus: View {
         let total = watch.paths.count
         let left = watch.leftOut.isEmpty ? "" : " " + leftOutText
         if total == 0 && !watch.leftOut.isEmpty && watch.leftOut.values.allSatisfy({ $0 == .gone }) { return "Nothing to copy: already gone." }
-        // A new scan helps only with what changed or couldn't be checked for open files. Game files stay game files.
-        let scanHelps = watch.leftOut.values.contains { $0 == .changed || $0 == .unchecked }
-        if total == 0 { return "Nothing copied. " + leftOutText + (scanHelps ? " Scan again, then try once more." : "") }
+        // What changed has its own button beside this. Game files with no copy in a ref folder stay where they are.
+        let scanHelps = watch.leftOut.values.contains { $0 == .unchecked }
+        let games = watch.leftOut.values.contains(.gameFiles) ? " Game files with no copy in a ref folder stay where they are." : ""
+        if total == 0 { return "Nothing copied. " + leftOutText + games + (scanHelps ? " Scan again, then try once more." : "") }
         if watch.done { return "Moved \(total == 1 ? "1 item" : (watch.leftOut.isEmpty ? "all " : "") + "\(total)") to the Trash, \(byteLabel(watch.movedBytes)). Empty it to get the space back." + left }
         if watch.moved.isEmpty { return "Copied a command for \(total == 1 ? "1 item" : "\(total) items"), \(byteLabel(watch.bytes)). Paste it and press Return." + left }
         return "\(watch.moved.count) of \(total) moved to the Trash, \(byteLabel(watch.movedBytes)). Waiting for the rest." + left

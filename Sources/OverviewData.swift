@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// One disk-capacity reading: a timestamp and two numbers. Reads no folders.
 struct CapacityReading: Codable, Equatable { var date: Date; var total: Int64; var free: Int64 }
@@ -584,6 +585,13 @@ private let gameCheckSkips: Set<FolderCategory> = [.simulator, .appData, .histor
 func holdsGameFiles(_ m: FolderMeasurement) -> Bool {
     m.state == .measured && !gameCheckSkips.contains(m.profile.category) && !m.profile.path.contains("/DerivedData") && gameFiles(m) != nil
 }
+/// For a folder whose game files can all be had again: which they are, for its card.
+func gameCopyNote(_ release: GameRelease) -> String {
+    var parts: [String] = []
+    if release.copies > 0 { parts.append("\(release.copies) \(release.copies == 1 ? "is a copy" : "are copies") of game files kept in a ref folder") }
+    if release.built > 0 { parts.append("\(release.built) \(release.built == 1 ? "is" : "are") build output made from its project's ref folder, which stays") }
+    return "Of the game files inside, " + parts.joined(separator: " and ") + ", so removing it loses no original."
+}
 /// Folders tools fill with other people's code: packages, fetched and vendored dependencies, build machinery, tests and
 /// agent skills. They use ref-style names for their own things (.NET's obj/…/ref, CMakeFiles mirroring a ref path, a
 /// test suite's reference output, a skill's references), so inside them a folder's name says nothing. Game files
@@ -598,40 +606,106 @@ func refNameIsNoise(_ lower: String, inPackages: Bool, parent: String) -> Bool {
 /// What a check just before copying found inside a folder: nothing, game files or a ref-style folder, or that it was too
 /// big to walk in time, or that a folder in it couldn't be read.
 enum GameCheck: Equatable { case none, found(String), unchecked, unreadable }
+/// What a look through a folder found that can't be made again, and how many game files it found that can.
+struct GameRelease: Equatable {
+    /// Game files and ref-style folders with no kept copy. Whatever holds one stays out of a Trash command.
+    var uncovered: [String] = []
+    /// Game files with a byte-for-byte copy in a project's ref folder, and game files in build output made from one.
+    var copies = 0, built = 0
+    /// False when the look stopped before the end, too big or unreadable: then nothing inside can be promised.
+    var complete = true
+    var released: Bool { complete && uncovered.isEmpty }
+    /// Whether path, or something inside it, holds what can't be made again. Everything does when the look didn't finish.
+    func holds(_ path: String) -> Bool { !complete || uncovered.contains { containsPath(path, $0) } }
+}
+/// Folder names that say a build made what's inside. What a build copied in from a ref folder, building copies again.
+/// Narrower than rebuildableName: a folder called bin may be where someone keeps their own files.
+func isBuildFolderName(_ name: String) -> Bool {
+    let n = name.lowercased()
+    return ["build", "generated", "intermediates", ".cxx", "out", "dist", "obj", ".build", "target", ".externalnativebuild"].contains(n)
+        || ["build-", "build_", "cmake-build", "deriveddata"].contains { n.hasPrefix($0) } || n.hasSuffix("-build") || n.hasSuffix("_build")
+}
+/// Whether path sits in build output of the project folder it belongs to: some folder between them, or path itself, is named like one.
+func inBuildOutput(_ path: String, of project: String) -> Bool {
+    guard path.hasPrefix(project + "/") else { return false }
+    return path.dropFirst(project.count + 1).split(separator: "/").contains { isBuildFolderName(String($0)) }
+}
 /// Walks a folder, as a scan does, looking for game files or a ref-style folder anywhere inside. Links, other disks and
 /// .git aren't followed; in or inside a package folder (node_modules, _deps, docs…), ref-style names don't count.
 /// A .cue sheet counts with a track (.bin, .img) beside it. A folder that can't be read says so: what's in it can't be promised.
-func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval = 25) -> GameCheck {
+/// With kept, game files that can be had again don't count: see lookForGames.
+func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval = 25, kept: KeptGameFiles? = nil) -> GameCheck {
+    lookForGames(path, limit: limit, seconds: seconds, kept: kept).check
+}
+/// The look gameDataInside makes, with what it found. Without kept, every game file and ref-style folder counts, and the
+/// first ref-style folder ends the look. With kept, a game file doesn't count when it sits in build output of a project
+/// whose ref folder stays (building makes it again), or when a ref folder in ~/GitHub or ~/Developer holds a byte-for-byte
+/// copy of it, outside what is being moved. A project's own ref folder always counts, except inside build output, where
+/// it's a build's copy. A ref-style folder anywhere else, such as an app's GameData in a backup, is judged by its game files.
+func lookForGames(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval = 25, kept: KeptGameFiles? = nil) -> (check: GameCheck, release: GameRelease) {
     var st = stat()
-    guard lstat(path, &st) == 0 else { return .none }
+    guard lstat(path, &st) == 0 else { return (.none, GameRelease()) }
     let name = (path as NSString).lastPathComponent
+    // The project this belongs to and its ref folders that stay: one inside what's being moved doesn't count.
+    let project = kept?.project(of: path)
+    let refs = (project?.refs ?? []).filter { !containsPath(path, $0) }
+    let builds = !refs.isEmpty
+    struct Found { let path: String; let size: Int64; let kind: String; let inBuild: Bool }
+    var files: [Found] = [], refFolders: [String] = []
+    /// What was found, judged: what can be had again is counted, the rest is what holds the item back.
+    func judge(stopped: GameCheck?) -> (check: GameCheck, release: GameRelease) {
+        var release = GameRelease(complete: stopped == nil)
+        var kinds: [String: Int] = [:]
+        for file in files {
+            if let kept {
+                if file.inBuild && builds { release.built += 1; continue }
+                if kept.isKeptCopy(file.path, size: file.size, outside: path) { release.copies += 1; continue }
+            }
+            release.uncovered.append(file.path)
+            // A disc's tracks count with its .cue sheet, not on their own.
+            if !discTrackKinds.contains(file.kind) { kinds[file.kind, default: 0] += 1 }
+        }
+        release.uncovered += refFolders
+        guard !release.uncovered.isEmpty else { return (stopped ?? .none, release) }
+        let phrase = refFolders.first.map { "a \(($0 as NSString).lastPathComponent) folder" }
+            ?? gameFilesPhrase(kinds.isEmpty ? [(".cue", 1)] : kinds.map { ($0.key, $0.value) }, bytes: nil)
+        return (.found(phrase), release)
+    }
+    let rootInBuild = project.map { path == $0.folder ? false : inBuildOutput(path, of: $0.folder) } ?? false
     guard (st.st_mode & S_IFMT) == S_IFDIR else {
-        guard let kind = fileKind(name) else { return .none }
+        guard let kind = fileKind(name) else { return (.none, GameRelease()) }
         // A file ticked on its own: a .cue sheet or a track counts when the other is beside it.
         if kind == ".cue" || discTrackKinds.contains(kind) {
             let beside = ((try? FileManager.default.contentsOfDirectory(atPath: (path as NSString).deletingLastPathComponent)) ?? []).compactMap(fileKind)
             let paired = kind == ".cue" ? beside.contains(where: discTrackKinds.contains) : beside.contains(".cue")
-            return paired ? .found(gameFilesPhrase([(".cue", 1)], bytes: nil)) : .none
+            guard paired else { return (.none, GameRelease()) }
+            files.append(Found(path: path, size: Int64(st.st_size), kind: ".cue", inBuild: rootInBuild))
+            return judge(stopped: nil)
         }
-        return gameFileKinds.contains(kind) ? .found(gameFilesPhrase([(kind, 1)], bytes: nil)) : .none
+        guard gameFileKinds.contains(kind) else { return (.none, GameRelease()) }
+        files.append(Found(path: path, size: Int64(st.st_size), kind: kind, inBuild: rootInBuild))
+        return judge(stopped: nil)
     }
     // The item itself may be a package folder, or sit in one: a ticked node_modules is all packages. Your home folder's
     // own name isn't part of that, whatever your account is called.
     let home = NSHomeDirectory()
     let rootInPackages = (path.hasPrefix(home + "/") ? path.dropFirst(home.count) : Substring(path)).split(separator: "/").contains { packageFolderNames.contains($0.lowercased()) }
     func leaf(_ path: String) -> String { (path as NSString).lastPathComponent }
-    if originalsNames.contains(name.lowercased()), !refNameIsNoise(name.lowercased(), inPackages: rootInPackages, parent: leaf((path as NSString).deletingLastPathComponent)) {
-        return .found("a \(name) folder")
+    /// Whether a ref-style folder counts as one that can't be made again, rather than a build's copy or a folder judged by its files.
+    func holdsBack(_ folder: String, inBuild: Bool) -> Bool { kept == nil || (!(inBuild && builds) && isOriginals(folder)) }
+    if originalsNames.contains(name.lowercased()), !refNameIsNoise(name.lowercased(), inPackages: rootInPackages, parent: leaf((path as NSString).deletingLastPathComponent)),
+       holdsBack(path, inBuild: rootInBuild) {
+        refFolders.append(path)
+        return (.found("a \(name) folder"), GameRelease(uncovered: refFolders))
     }
-    guard let root = try? BulkCursor(path, top: nil) else { return .unreadable }
-    struct Level { let cursor: BulkCursor; let path: String; let inPackages: Bool; var cues = 0; var tracks = 0 }
-    var stack = [Level(cursor: root, path: path, inPackages: rootInPackages)], count = 0, found: [String: Int] = [:]
+    guard let root = try? BulkCursor(path, top: nil) else { return (.unreadable, GameRelease(complete: false)) }
+    struct Level { let cursor: BulkCursor; let path: String; let inPackages: Bool; let inBuild: Bool; var cues: [Found] = []; var tracks: [Found] = [] }
+    var stack = [Level(cursor: root, path: path, inPackages: rootInPackages, inBuild: rootInBuild)], count = 0
     let started = ProcessInfo.processInfo.systemUptime
-    func phrase() -> String { gameFilesPhrase(found.map { ($0.key, $0.value) }, bytes: nil) }
-    // A folder is done: its .cue sheets count if a track sat beside them.
-    func close(_ level: Level) { if level.cues > 0 && level.tracks > 0 { found[".cue", default: 0] += level.cues } }
+    // A folder is done: its .cue sheets count if a track sat beside them, and the tracks with them.
+    func close(_ level: Level) { if !level.cues.isEmpty && !level.tracks.isEmpty { files += level.cues + level.tracks } }
     // Stopped before the end: what was found so far still counts; with nothing found, nothing can be promised.
-    func stopped(_ why: GameCheck) -> GameCheck { stack.forEach(close); return found.isEmpty ? why : .found(phrase()) }
+    func stopped(_ why: GameCheck) -> (check: GameCheck, release: GameRelease) { stack.forEach(close); return judge(stopped: why) }
     while let level = stack.last {
         count += 1
         if count > limit || ProcessInfo.processInfo.systemUptime - started > seconds { return stopped(.unchecked) }
@@ -641,22 +715,124 @@ func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterva
         catch { return stopped(.unreadable) }
         guard let entry else { close(stack.removeLast()); continue }
         if entry.isLink || entry.isMountPoint || entry.device != st.st_dev { continue }
+        let child = level.path + "/" + entry.name
         if entry.isDirectory {
             let lower = entry.name.lowercased()
             if lower == ".git" { continue }
-            if originalsNames.contains(lower), !refNameIsNoise(lower, inPackages: level.inPackages, parent: leaf(level.path)) { return .found("a \(entry.name) folder") }
-            let child = level.path + "/" + entry.name
-            do { stack.append(Level(cursor: try BulkCursor(child, top: nil), path: child, inPackages: level.inPackages || packageFolderNames.contains(lower))) }
+            let inBuild = level.inBuild || (project != nil && isBuildFolderName(entry.name))
+            if originalsNames.contains(lower), !refNameIsNoise(lower, inPackages: level.inPackages, parent: leaf(level.path)), holdsBack(child, inBuild: inBuild) {
+                // Without kept, the first one settles it. With kept, the look goes on so every other item inside is judged too.
+                guard kept != nil else { return (.found("a \(entry.name) folder"), GameRelease(uncovered: [child])) }
+                refFolders.append(child); continue
+            }
+            do { stack.append(Level(cursor: try BulkCursor(child, top: nil), path: child, inPackages: level.inPackages || packageFolderNames.contains(lower), inBuild: inBuild)) }
             catch let error as POSIXError where error.code == .ENOENT || error.code == .EDEADLK { }
             catch { return stopped(.unreadable) }
         } else if let kind = fileKind(entry.name) {
             let size = max(entry.logical, entry.allocated)
-            if kind == ".cue" { stack[stack.count - 1].cues += 1 }
-            else if discTrackKinds.contains(kind) { if size >= gameFileMinimum { stack[stack.count - 1].tracks += 1 } }
-            else if countsAsGameFile(kind, averageBytes: size) { found[kind, default: 0] += 1 }
+            let found = Found(path: child, size: entry.logical, kind: kind, inBuild: level.inBuild)
+            if kind == ".cue" { stack[stack.count - 1].cues.append(found) }
+            else if discTrackKinds.contains(kind) { if size >= gameFileMinimum { stack[stack.count - 1].tracks.append(found) } }
+            else if countsAsGameFile(kind, averageBytes: size) { files.append(found) }
         }
     }
-    return found.isEmpty ? .none : .found(phrase())
+    return judge(stopped: nil)
+}
+/// Game files in your projects' ref folders (~/GitHub/<project>/ref, ~/Developer/<project>/originals…): the originals
+/// Context Cleaner never moves. A game file elsewhere with the same bytes is a copy, and removing a copy loses nothing.
+/// Names and sizes are read up front; a file is read in full only when its size matches, and its SHA-256 is kept.
+final class KeptGameFiles: @unchecked Sendable {
+    static let shared = KeptGameFiles(home: NSHomeDirectory())
+    let home: String
+    private let lock = NSLock(), building = NSLock()
+    private var bySize: [Int64: [String]] = [:]
+    /// Each project's ref folders, by project folder.
+    private var refs: [String: [String]] = [:]
+    private var builtAt: Date?
+    private var digests: [String: (size: Int64, modified: Int, digest: Data)] = [:]
+    init(home: String) { self.home = home }
+    /// Reads the ref folders again when the last read is older than maxAge. Names and sizes only.
+    func refresh(maxAge: TimeInterval = 600) {
+        building.lock(); defer { building.unlock() }
+        lock.lock(); let fresh = builtAt.map { Date().timeIntervalSince($0) < maxAge } ?? false; lock.unlock()
+        guard !fresh else { return }
+        var sizes: [Int64: [String]] = [:], found: [String: [String]] = [:]
+        func folders(_ parent: String) -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: parent)) ?? []).filter { !$0.hasPrefix(".") }.map { parent + "/" + $0 }.filter { path in
+                var st = stat(); return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+            }
+        }
+        for root in Coverage.projectRoots.map({ home + "/" + $0 }) {
+            for project in folders(root) {
+                let kept = folders(project).filter { originalsNames.contains(($0 as NSString).lastPathComponent.lowercased()) }
+                guard !kept.isEmpty else { continue }
+                found[project] = kept
+                for folder in kept { for (path, size) in Self.gameFiles(in: folder) { sizes[size, default: []].append(path) } }
+            }
+        }
+        lock.lock(); bySize = sizes; refs = found; builtAt = Date(); lock.unlock()
+    }
+    /// Every file in a folder that could be a game file, with its size: game kinds, .cue sheets and disc tracks. Links aren't followed.
+    static func gameFiles(in folder: String) -> [(String, Int64)] {
+        guard let walk = FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: []) else { return [] }
+        var found: [(String, Int64)] = []
+        for case let url as URL in walk {
+            guard let kind = fileKind(url.lastPathComponent), gameFileKinds.contains(kind) || discTrackKinds.contains(kind),
+                  let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true, let size = values.fileSize else { continue }
+            found.append((url.path, Int64(size)))
+        }
+        return found
+    }
+    /// The project a path belongs to and that project's ref folders: ~/GitHub/<project>, or a Codex worktree of one, whose
+    /// .git file names the repository it came from. Nil outside a project.
+    func project(of path: String) -> (folder: String, refs: [String])? {
+        var folder: String?, checkout: String?
+        for root in Coverage.projectRoots.map({ home + "/" + $0 + "/" }) where path.hasPrefix(root) {
+            let name = path.dropFirst(root.count).prefix { $0 != "/" }
+            if !name.isEmpty { folder = root + name; checkout = folder }
+        }
+        if folder == nil, let range = path.range(of: "/.codex/worktrees/") {
+            let name = path[range.upperBound...].prefix { $0 != "/" }
+            guard !name.isEmpty else { return nil }
+            folder = String(path[..<range.upperBound]) + name
+            checkout = worktreeRepository(folder!).flatMap(mainCheckout)
+        }
+        guard let folder else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return (folder, checkout.flatMap { refs[$0] } ?? [])
+    }
+    /// Whether a ref folder outside item holds a file with exactly the same bytes as this one.
+    func isKeptCopy(_ path: String, size: Int64, outside item: String) -> Bool {
+        lock.lock(); let candidates = (bySize[size] ?? []).filter { $0 != path && !containsPath(item, $0) }; lock.unlock()
+        guard !candidates.isEmpty, let own = digest(path) else { return false }
+        return candidates.contains { digest($0) == own }
+    }
+    /// A file's SHA-256, kept while its size and date stay the same. Nil for anything but a readable regular file.
+    private func digest(_ path: String) -> Data? {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        let size = Int64(st.st_size), modified = Int(st.st_mtimespec.tv_sec)
+        lock.lock(); let cached = digests[path]; lock.unlock()
+        if let cached, cached.size == size, cached.modified == modified { return cached.digest }
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256(), read: Int64 = 0
+        do {
+            while let chunk = try handle.read(upToCount: 4 << 20), !chunk.isEmpty { hasher.update(data: chunk); read += Int64(chunk.count) }
+        } catch { return nil }
+        guard read == size else { return nil }
+        let value = Data(hasher.finalize())
+        lock.lock(); digests[path] = (size, modified, value); lock.unlock()
+        return value
+    }
+}
+/// The checkout a worktree came from, read from its .git file ("gitdir: <checkout>/.git/worktrees/<name>"). A repository's own folder otherwise.
+func mainCheckout(_ repository: String) -> String? {
+    var st = stat()
+    guard lstat(repository + "/.git", &st) == 0 else { return nil }
+    guard (st.st_mode & S_IFMT) == S_IFREG else { return repository }
+    guard let text = try? String(contentsOfFile: repository + "/.git", encoding: .utf8), text.hasPrefix("gitdir:"), let boundary = text.range(of: "/.git/worktrees/") else { return nil }
+    return String(text[..<boundary.lowerBound]).replacingOccurrences(of: "gitdir:", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
 }
 /// Folders macOS privacy protection kept a scan out of, grouped by the folder they sit in, biggest group first.
 /// Every folder in a group has the same cause and the same fix, so Couldn't Scan explains a group once.
@@ -844,7 +1020,9 @@ func staleSizeText(_ m: FolderMeasurement, now: Date = Date()) -> String? {
     return sizeSourceText(m)
 }
 /// The verdict: your own choice first, then the folder rules, then what git says about its project.
-func advice(for m: FolderMeasurement, policy: LocationPolicy, devices: [String: SimDevice], project: ProjectActivity? = nil, worktree: WorktreeGit? = nil, now: Date = Date()) -> Advice {
+/// games is what a look through the folder found (see lookForGames): when every game file in it can be had again, it
+/// doesn't hold the folder back.
+func advice(for m: FolderMeasurement, policy: LocationPolicy, devices: [String: SimDevice], project: ProjectActivity? = nil, worktree: WorktreeGit? = nil, games: GameRelease? = nil, now: Date = Date()) -> Advice {
     if policy.isKept {
         var kept = Advice(verdict: .keep, reason: "You chose to ignore this. It's still scanned but never suggested.", howTo: "Choose Stop Ignoring to get suggestions for it again.", command: nil, lastUsed: [m.latestModifiedAt, project?.lastCommit].compactMap { $0 }.max())
         kept.short = "Ignored by you"
@@ -860,8 +1038,10 @@ func advice(for m: FolderMeasurement, policy: LocationPolicy, devices: [String: 
     }
     // Disc images and ROMs don't download again. The folder is never offered whole; what's inside is, item by item,
     // and each item is walked again for game files just before a command is copied.
-    if holdsGameFiles(m), let found = gameFiles(m) {
-        var games = Advice(verdict: .check, reason: "Holds \(found). Game files don't download again, so a Trash command never takes this whole folder; items inside without game files can go.",
+    if holdsGameFiles(m), games?.released != true, let found = gameFiles(m) {
+        let again = games.map { $0.complete ? $0.copies + $0.built : 0 } ?? 0
+        var games = Advice(verdict: .check, reason: "Holds \(found). Game files don't download again, so a Trash command never takes this whole folder; items inside without game files can go."
+                           + (again > 0 ? " \(again) of the game files are copies of ones kept in a ref folder, or build output made from one, and hold nothing back." : ""),
                            howTo: "Open it in Finder. If you have another copy of the game files, delete what you don't need yourself.", command: nil, lastUsed: m.latestModifiedAt)
         games.short = "Holds game files"
         return games
@@ -1146,6 +1326,8 @@ func locationHint(_ path: String) -> String? {
     if let i = parts.firstIndex(of: "scratch"), i > 0, parts[i - 1] == ".codex", i + 1 < parts.count { return "Codex scratch" }
     if let i = parts.firstIndex(of: "private"), i > 0, parts[i - 1] == ".codex", i + 1 < parts.count { return "Codex private work" }
     if let i = parts.firstIndex(where: { $0 == "work" || $0.hasPrefix("work-") }), i > 0, parts[i - 1] == ".codex", i + 1 < parts.count { return "Codex " + parts[i] }
+    if let i = parts.firstIndex(of: "visualizations"), i > 0, parts[i - 1] == ".codex", i + 1 < parts.count { return "Codex visualizations" }
+    if let i = parts.firstIndex(of: ".codex"), i + 2 < parts.count, isCodexTaskArea(parts[i + 1]) { return "Codex " + parts[i + 1] }
     if let i = parts.firstIndex(of: "games"), i > 0, parts[i - 1] == ".padmint", i + 2 < parts.count { return "PadMint " + parts[i + 1] }
     return nil
 }
@@ -1384,8 +1566,33 @@ struct Suggestion: Identifiable, Equatable {
         return why.components(separatedBy: " · ").first ?? why
     }
 }
-/// Free Up Space's order: biggest first, untouched longest first, or grouped by kind.
-enum FreeUpOrder: String { case size, age, kind }
+/// Free Up Space's order: biggest first, untouched longest first, or grouped by kind or by project.
+enum FreeUpOrder: String { case size, age, kind, project }
+/// The project an item belongs to, for By project: its folder in ~/GitHub or ~/Developer, or for a Codex worktree the
+/// checkout it came from, read from its .git file, so a project's worktrees go together. Nil outside a project.
+func projectName(of path: String, home: String = NSHomeDirectory()) -> String? {
+    for root in Coverage.projectRoots.map({ home + "/" + $0 + "/" }) where path.hasPrefix(root) {
+        let name = path.dropFirst(root.count).prefix { $0 != "/" }
+        return name.isEmpty ? nil : String(name)
+    }
+    guard let range = path.range(of: "/.codex/worktrees/") else { return nil }
+    let name = String(path[range.upperBound...].prefix { $0 != "/" })
+    guard !name.isEmpty else { return nil }
+    return WorktreeProjects.shared.project(of: String(path[..<range.upperBound]) + name) ?? name
+}
+/// Which checkout each worktree folder came from, read once: a list redraws often and each answer needs a file read.
+final class WorktreeProjects: @unchecked Sendable {
+    static let shared = WorktreeProjects()
+    private let lock = NSLock()
+    private var names: [String: String?] = [:]
+    func project(of folder: String) -> String? {
+        lock.lock(); let cached = names[folder]; lock.unlock()
+        if let cached { return cached }
+        let name = worktreeRepository(folder).flatMap(mainCheckout).map { ($0 as NSString).lastPathComponent }
+        lock.lock(); names[folder] = .some(name); lock.unlock()
+        return name
+    }
+}
 /// Free Up Space's list in the order chosen. Oldest first puts what has sat untouched longest on top; ties go biggest first.
 func ordered(_ items: [Suggestion], _ order: FreeUpOrder) -> [Suggestion] {
     guard order == .age else { return items }
@@ -1423,7 +1630,8 @@ func quietText(_ seconds: TimeInterval) -> String {
 /// or when nothing has changed in it for the quiet time and no app has it open: rebuildable output, Codex scratch,
 /// scratch work folders, recovery copies and emulators. Inside folders still in use, their untouched items are listed
 /// instead. Nested folders count once. Kept, ignored and removed folders never appear.
-func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Advice, gone: Set<String>, quiet: TimeInterval, now: Date = Date(), minimum: Int64 = 256 * 1_048_576, itemized: Set<String> = []) -> [Suggestion] {
+/// gameCopies says, for folders holding game files, which items inside hold ones that can't be had again (see lookForGames).
+func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Advice, gone: Set<String>, quiet: TimeInterval, now: Date = Date(), minimum: Int64 = 256 * 1_048_576, itemized: Set<String> = [], gameCopies: [String: GameRelease] = [:]) -> [Suggestion] {
     var found: [Suggestion] = []
     let sorted = items.filter { $0.state == .measured && !gone.contains($0.profile.path) }.sorted { $0.profile.path.count < $1.profile.path.count }
     var taken: Set<String> = []
@@ -1452,8 +1660,10 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
         }
         let irreplaceable = looksIrreplaceable(URL(fileURLWithPath: path).lastPathComponent) || m.profile.category == .backup
         // A folder you added is never offered whole: what's inside it is, item by item, below.
-        // A folder holding game files is offered item by item too, never whole.
-        let games = holdsGameFiles(m)
+        // A folder holding game files is offered item by item too, never whole, unless every game file in it can be had again.
+        // Once the look through it has finished, what's known to hold the rest isn't listed: a command would leave it out.
+        let known = gameCopies[path].flatMap { $0.complete ? $0 : nil }
+        let games = holdsGameFiles(m) && known?.released != true
         let itemize = itemized.contains(path) || games
         // Safe answers already say how long it's been unused. They follow Untouched for too: a week means nothing used this week.
         if a.verdict == .safe && !irreplaceable && !itemize {
@@ -1508,11 +1718,13 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
             }
             // In a folder of backups you added, every item may be the only copy.
             // In a folder holding game files, any item may be the one holding them: never ticked for you.
-            // A game file itself is never offered, nor a disc's track beside its .cue sheet.
-            if games, let kind = fileKind(child.name), gameFileKinds.contains(kind) || (cueInside && discTrackKinds.contains(kind)) { continue }
+            // A game file itself is never offered, nor a disc's track beside its .cue sheet, unless it's a copy that can be had again.
+            if games, let kind = fileKind(child.name), gameFileKinds.contains(kind) || (cueInside && discTrackKinds.contains(kind)), known?.holds(child.path) ?? true { continue }
             // Only a folder can hold game files inside it; a plain file beside them can't.
             var childStat = stat()
-            let mayHoldGames = games && (lstat(child.path, &childStat) != 0 || (childStat.st_mode & S_IFMT) == S_IFDIR)
+            let folder = lstat(child.path, &childStat) != 0 || (childStat.st_mode & S_IFMT) == S_IFDIR
+            if games && folder, known?.holds(child.path) == true { continue }
+            let mayHoldGames = games && folder && known == nil
             let namedBackup = looksIrreplaceable(child.name)
             let backup = namedBackup || (itemize && irreplaceable) || mayHoldGames
             // macOS itself clears temporary items nothing has used for 3 days.
@@ -2045,7 +2257,15 @@ func codexScratchArea(_ path: String) -> String? {
     let parts = path[range.upperBound...].split(separator: "/", omittingEmptySubsequences: false)
     guard parts.count >= 2, !parts[1].isEmpty else { return nil }
     let area = String(parts[0])
-    return ["scratch", "private", "work"].contains(area) || area.hasPrefix("work-") ? area : nil
+    // A visualization folder counts at a task's own folder: visualizations/<year>/<month>/<day>/<task>.
+    if area == "visualizations" { return parts.count >= 5 && !parts[4].isEmpty ? area : nil }
+    return ["scratch", "private", "work"].contains(area) || area.hasPrefix("work-") || isCodexTaskArea(area) ? area : nil
+}
+/// A folder a Codex task made right in ~/.codex for one job, beside Codex's own folders: release-work,
+/// issue-investigations, tribespad-release-evidence.
+func isCodexTaskArea(_ name: String) -> Bool {
+    let lower = name.lowercased()
+    return ["release", "investigation", "evidence", "triage", "validation"].contains { lower.contains($0) }
 }
 /// Space Codex tasks leave behind: scratch, private work and work folders.
 func isCodexScratch(_ path: String) -> Bool { codexScratchArea(path) != nil }

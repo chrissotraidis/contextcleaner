@@ -873,6 +873,65 @@ import Foundation
                                                                                          ChildSummary(name: "notes.txt", directory: false, identity: "n", bytes: 300 << 20, modifiedAt: sixtyDaysAgo)])
         let discOffered = suggestions([discFolder], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
         check(discOffered.map(\.name) == ["notes.txt"], "beside a .cue sheet, a disc's track is never offered on its own")
+        // 0.30: game files that can be had again hold nothing back: copies of ones kept in a project's ref folder in ~/GitHub,
+        // and build output of a project whose ref folder stays. A project's own ref folder, and any other game file, still do.
+        // In the temporary folder: a fixture under ~/Documents/Codex would itself sit in a place projects live.
+        let keptHome = (realpath(NSTemporaryDirectory(), nil).map { path -> String in defer { free(path) }; return String(cString: path) } ?? "/private/tmp") + "/cc-kept-" + UUID().uuidString
+        func put(_ relative: String, _ byte: UInt8, size: Int = 64 << 10) {
+            let path = keptHome + "/" + relative
+            try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: path, contents: Data(repeating: byte, count: size))
+        }
+        put("GitHub/proj/ref/Game.z64", 7); put("GitHub/proj/build/macos/Game.z64", 9)
+        put(".codex/private/keptBackups/app1/GameData/Game.z64", 7); put(".codex/private/keptBackups/app1/notes.txt", 1)
+        put(".codex/private/keptBackups/app2/Other.z64", 8)
+        put(".codex/worktrees/proj-x/build/Game.z64", 9); put(".codex/worktrees/proj-x/ref/Game.z64", 7)
+        put("GitHub/loose/build/Game.z64", 9)
+        FileManager.default.createFile(atPath: keptHome + "/.codex/worktrees/proj-x/.git", contents: Data("gitdir: \(keptHome)/GitHub/proj/.git/worktrees/proj-x\n".utf8))
+        let kept = KeptGameFiles(home: keptHome); kept.refresh()
+        let keptBackups = keptHome + "/.codex/private/keptBackups", backupLook = lookForGames(keptBackups, kept: kept)
+        check(backupLook.check == .found("1 game ROM (.z64)") && backupLook.release.copies == 1 && backupLook.release.uncovered == [keptBackups + "/app2/Other.z64"]
+              && !backupLook.release.holds(keptBackups + "/app1") && backupLook.release.holds(keptBackups + "/app2"),
+              "in a backup, a game file identical to one in a project's ref folder holds nothing back; a different file of the same size still does")
+        check(gameDataInside(keptBackups + "/app1", kept: kept) == .none && gameDataInside(keptBackups + "/app1") == .found("a GameData folder"),
+              "an app's GameData folder in a backup is judged by its game files once ref folders are known")
+        let projBuild = lookForGames(keptHome + "/GitHub/proj/build", kept: kept)
+        check(projBuild.check == .none && projBuild.release.built == 1 && gameDataInside(keptHome + "/.codex/worktrees/proj-x/build", kept: kept) == .none,
+              "build output of a project whose ref folder stays can go, in the project and in its Codex worktrees")
+        check(gameDataInside(keptHome + "/.codex/worktrees/proj-x", kept: kept) == .found("a ref folder") && gameDataInside(keptHome + "/GitHub/proj", kept: kept) == .found("a ref folder")
+              && gameDataInside(keptHome + "/GitHub/proj/ref/Game.z64", kept: kept) != .none,
+              "a project's own ref folder, and a whole project or worktree holding one, are never moved")
+        check(gameDataInside(keptHome + "/GitHub/loose/build", kept: kept) == .found("1 game ROM (.z64)"), "build output of a project with no ref folder still holds its game files back")
+        var backupFolder = item(keptBackups, .backup, 2 * gib); backupFolder.latestModifiedAt = sixtyDaysAgo
+        backupFolder = withTypes(backupFolder, [(".z64", 1 << 20)], children: [ChildSummary(name: "app1", directory: true, identity: "1", bytes: gib, modifiedAt: sixtyDaysAgo),
+                                                                              ChildSummary(name: "app2", directory: true, identity: "2", bytes: gib, modifiedAt: sixtyDaysAgo)])
+        let beforeLook = suggestions([backupFolder], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
+        let afterLook = suggestions([backupFolder], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20, gameCopies: [keptBackups: backupLook.release])
+        let namesBefore = beforeLook.map { (s: Suggestion) in s.name }.sorted(), namesAfter = afterLook.map { (s: Suggestion) in s.name }
+        let flaggedBefore = beforeLook.allSatisfy { (s: Suggestion) in s.why.hasPrefix("May hold game files") }
+        check(namesBefore == ["app1", "app2"] && flaggedBefore && namesAfter == ["app1"] && afterLook[0].backup && afterLook[0].why.hasPrefix("Looks like a backup"),
+              "once a backup is looked through, an item holding only copies is offered as a backup you tick yourself, and one holding the only copy isn't listed")
+        let buildFolder = withTypes(item(keptHome + "/GitHub/proj/build", .workspace, gib), [(".z64", 1 << 20)])
+        check(advice(for: buildFolder, policy: LocationPolicy(), devices: [:]).short == "Holds game files" && advice(for: buildFolder, policy: LocationPolicy(), devices: [:], games: projBuild.release).short != "Holds game files"
+              && gameCopyNote(projBuild.release).contains("1 is build output made from its project's ref folder"),
+              "a build folder whose game files were made from a ref folder that stays is answered as build output, and its card says why")
+        check(projectName(of: keptHome + "/.codex/worktrees/proj-x/build/macos", home: keptHome) == "proj" && projectName(of: keptHome + "/GitHub/loose/build", home: keptHome) == "loose"
+              && projectName(of: keptBackups + "/app1", home: keptHome) == nil,
+              "By project puts a Codex worktree with the repository it came from")
+        put(".codex/visualizations/2026/11/29/task1/work/a.bin", 1); put(".codex/visualizations/2026/11/29/task2/index.html", 1)
+        put(".codex/release-work/run1/a.txt", 1); put(".codex/memories/m1/a.txt", 1)
+        check(codexTaskFolders(home: keptHome) == [keptHome + "/.codex/release-work/run1", keptHome + "/.codex/visualizations/2026/11/29/task1"]
+              && codexScratchArea(keptHome + "/.codex/visualizations/2026/11/29/task1") == "visualizations" && codexScratchArea(keptHome + "/.codex/visualizations/2026/11") == nil
+              && codexScratchArea(keptHome + "/.codex/release-work/run1") == "release-work" && codexScratchArea(keptHome + "/.codex/memories/m1") == nil,
+              "what Codex tasks left in ~/.codex is found, and Codex's own folders and plain visualization folders aren't")
+        let appCache = Classifier.profile(path: "/fixture/Library/Caches/Counterpart", home: "/fixture", readMetadata: false)
+        check(appCache.category == .packageCache && appCache.name == "Counterpart cache"
+              && Classifier.profile(path: "/fixture/Library/Caches/com.apple.Safari", home: "/fixture", readMetadata: false).category != .packageCache
+              && Classifier.profile(path: "/fixture/Library/Caches/pip", home: "/fixture", readMetadata: false).name == "pip download cache"
+              && Classifier.profile(path: "/fixture/.rustup/toolchains/stable-aarch64-apple-darwin", home: "/fixture", readMetadata: false).category == .packageCache
+              && Classifier.profile(path: "/fixture/Library/Application Support/Context Cleaner Development/Builds/ABC", home: "/fixture", readMetadata: false).category == .buildOutput
+              && !Coverage.entries.contains { ["Movies", "Music", "Pictures"].contains($0.relativePath) },
+              "app caches, Rust toolchains and Context Cleaner's own builds are rebuildable; Apple's caches and your media aren't covered")
         // A scan lumps kinds past the first 63 together, but never a game file's.
         try? FileManager.default.createDirectory(atPath: walk + "/many/src", withIntermediateDirectories: true)
         for index in 0..<400 { FileManager.default.createFile(atPath: walk + "/many/src/file\(index).ext\(index)", contents: Data([1])) }

@@ -52,7 +52,7 @@ struct Classifier {
         } else if containsPath(home + "/.codex/backups", path) {
             assign(.backup, url.lastPathComponent + " recovery backup", "Codex workspace", "Recovery copy associated with Codex. Its contents and creation process have not been independently verified.", "Preserve unless another complete recovery copy has been verified. Uncommitted source and device saves may be unique.")
         } else if path.hasPrefix(home + "/.codex/"), let area = codexScratchArea(path) {
-            let app = area == "scratch" ? "Codex scratch" : area == "private" ? "Codex private work" : "Codex work folder"
+            let app = area == "scratch" ? "Codex scratch" : area == "private" ? "Codex private work" : area == "visualizations" ? "Codex visualizations" : "Codex work folder"
             if url.lastPathComponent.lowercased().contains("backup") {
                 assign(.backup, url.lastPathComponent, app, "A backup a Codex task saved, such as app data copied off a device.", "It may be the only copy. Check you have these files elsewhere first.")
             } else {
@@ -93,10 +93,16 @@ struct Classifier {
                 ("Library/Caches/Yarn", "Yarn download cache", "Yarn"), ("Library/Caches/ms-playwright", "Playwright browsers", "Playwright"),
                 ("Library/pnpm/store", "pnpm package store", "pnpm"), (".bun/install/cache", "Bun download cache", "Bun"),
                 (".nuget/packages", "NuGet package cache", "NuGet"), ("go/pkg/mod", "Go module cache", "Go"),
-                ("Library/Caches/go-build", "Go build cache", "Go"), ("Library/Caches/ccache", "ccache compiler cache", "ccache")]
+                ("Library/Caches/go-build", "Go build cache", "Go"), ("Library/Caches/ccache", "ccache compiler cache", "ccache"),
+                (".rustup/toolchains", "Rust toolchains", "rustup"), (".cargo/registry", "Cargo registry cache", "Cargo")]
             if let rule = cacheRules.first(where: { containsPath(home + "/" + $0.0, path) }) {
                 recognizedRoot = home + "/" + rule.0
                 assign(.packageCache, rule.1, rule.2, "Downloaded dependencies or generated package assets in a recognized tool cache.", "Future commands may require fresh downloads or rebuilds. Avoid manual changes while the tool is running.")
+            } else if path.hasPrefix(home + "/Library/Caches/"), let app = path.dropFirst(home.count + "/Library/Caches/".count).split(separator: "/").first.map(String.init), !app.hasPrefix("com.apple.") {
+                recognizedRoot = home + "/Library/Caches/" + app
+                assign(.packageCache, app + " cache", app, "What \(app) keeps so it starts faster or doesn't download things again, such as models, web pages or updates.", "\(app) makes it again or downloads it again, so its next start may be slower. Quit it first.")
+            } else if containsPath(home + "/Library/Application Support/Context Cleaner Development/Builds", path) {
+                assign(.buildOutput, path.hasSuffix("/Builds") ? "Context Cleaner builds" : "Context Cleaner build " + url.lastPathComponent.prefix(8), "Context Cleaner", "Context Cleaner built from source: each build's app, disk image and icons.", "Building again makes a new one.")
             } else if containsPath(home + "/Downloads", path) {
                 assign(.download, path == home + "/Downloads" ? "Downloads" : "Downloads · " + url.lastPathComponent, "Multiple applications", "Downloaded files may include installers, documents and unique user data.", "Review each item; being in Downloads does not establish that another copy exists.")
             } else if containsPath(home + "/Parallels", path) {

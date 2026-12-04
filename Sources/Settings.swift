@@ -38,7 +38,7 @@ struct GeneralSettings: View {
                     LabeledContent("Next check") { Text(next <= Date() ? "Within 5 minutes" : next.formatted(.relative(presentation: .named))).foregroundStyle(.secondary) }
                 }
             } header: { Text("Scheduled checks") } footer: {
-                Text("A quick check of your watched and growing folders first, then the ones checked longest ago, so sizes stay current between full scans. It runs only while Context Cleaner is open, and reads sizes only.")
+                Text("A quick check of your watched and growing folders first, then the ones checked longest ago, so sizes stay current between full scans. It runs only while Context Cleaner is open, and only reads.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -57,7 +57,7 @@ struct GeneralSettings: View {
                 }
                 Button("How It Works…") { showingAccessHelp = true }.buttonStyle(.link)
             } header: { Text("Permission") } footer: {
-                Text("Optional. Context Cleaner only reads sizes and dates either way. After turning it on in System Settings, quit and reopen Context Cleaner.").font(.caption).foregroundStyle(.secondary)
+                Text("Optional. Context Cleaner only reads, either way. After turning it on in System Settings, quit and reopen Context Cleaner.").font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Picker(selection: Binding(get: { chosenTerminal(terminalID).id }, set: { terminalID = $0 })) {

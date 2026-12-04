@@ -158,7 +158,7 @@ struct MainView: View {
                 }
                 Text(model.progress).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text("Reading sizes only").font(.caption).foregroundStyle(.secondary)
+                Text("Only reading; nothing is changed").font(.caption).foregroundStyle(.secondary)
                 Button("Stop") { model.cancelWork() }.controlSize(.small)
             }.padding(.horizontal, 22).padding(.vertical, 8).background(Color.accentColor.opacity(0.08))
             // Reading another app's data or a protected folder makes macOS ask once, and the scan waits for the answer.
@@ -656,7 +656,7 @@ struct MainView: View {
                 Text("You turned scanning off for this folder, so Context Cleaner doesn't read it. " + (item.state == .measured ? "Its size is from \(ageText(item.observedAt)), before that. " : "") + "It can't tell what inside could go until it's scanned again.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                 Button("Turn Scanning Back On", systemImage: "eye") { model.policy(path) { $0.excluded = false }; model.scan(selectedOnly: true) }
-                    .disabled(busy).help("Turns scanning back on for this folder and scans it now. It only reads sizes.")
+                    .disabled(busy).help("Turns scanning back on for this folder and scans it now. It only reads.")
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.ignored.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         }
         InsideBreakdown(model: model, item: item)

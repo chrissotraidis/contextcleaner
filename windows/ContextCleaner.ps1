@@ -1307,7 +1307,7 @@ On $ui.HiOpenBin 'Click' { Open-Bin }
 # Settings
 foreach ($rb in $ui.SetTheme.Children) { On $rb 'Checked' { param($s, $e) if ($script:Ready -and $script:Settings.appearance -ne $s.Tag) { $script:Settings.appearance = $s.Tag; Save-Settings; Set-Theme; Update-Views } } }
 On $ui.SetDaily 'Click' {
-    try { Set-CCSchedule ([bool]$ui.SetDaily.IsChecked); Set-Message $(if ($ui.SetDaily.IsChecked) { 'Context Cleaner will scan once a day. It reads sizes only.' } else { 'Daily scan turned off.' }) }
+    try { Set-CCSchedule ([bool]$ui.SetDaily.IsChecked); Set-Message $(if ($ui.SetDaily.IsChecked) { 'Context Cleaner will scan once a day. It only reads.' } else { 'Daily scan turned off.' }) }
     catch { Set-Message ('Windows didn''t let Context Cleaner change the daily scan: ' + $_.Exception.Message) }
     Show-Settings
 }

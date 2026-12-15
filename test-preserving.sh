@@ -4,6 +4,8 @@ source_dir="$(cd "$(dirname "$0")" && pwd)"
 output="${1:?Supply a NEW test output directory; fixtures will be retained}"
 if [ -e "$output" ]; then echo "Refusing existing destination: $output" >&2; exit 1; fi
 mkdir -p "$output"
+# Scans refuse paths through symbolic links, so fixtures need the real path: /tmp is a link to /private/tmp.
+output="$(cd "$output" && pwd -P)"
 cd "$source_dir"
 common=(Sources/Planner.swift Sources/Contents.swift Sources/Domain.swift Sources/Classifier.swift Sources/Store.swift Sources/Inventory.swift Sources/Activity.swift Sources/Coverage.swift Sources/Design.swift Sources/OverviewData.swift Sources/Model.swift)
 for suite in Core Detail ScanLimit Planner Discovery Overview; do

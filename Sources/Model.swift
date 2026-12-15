@@ -1295,6 +1295,8 @@ struct FolderRow: Identifiable {
             }
             DispatchQueue.main.async {
                 self.records = droppingOldContents(self.records + [record]); self.trashedSinceScan = []; self.vanished = []; self.refreshVolume(); self.refreshGone(); self.loadSimDevices(); self.refreshProjects()
+                // "Nothing copied … Scan again" is out of date once you've scanned again. A background check leaves it showing.
+                if !priorityOnly, self.trashWatch?.paths.isEmpty == true { self.trashWatch = nil }
                 do { try self.store?.append(record) }
                 catch { self.error = "Scan is available in memory but could not be saved: \(error.localizedDescription)" }
                 self.autoWatch(after: record)

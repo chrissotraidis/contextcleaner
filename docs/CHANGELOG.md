@@ -4,6 +4,7 @@ What changed in each release. Each version's [validation record](validation) say
 
 ## Unreleased
 
+- **"Nothing copied" no longer stays in the footer after you scan again.** When every ticked folder was left out of a Trash command, for example because it changed since the scan, the footer said "Nothing copied. Left out 1: 1 changed since the scan. Scan again, then try once more." That line stayed on every page after the new scan finished, until you copied something else or an hour passed, so it looked like the new scan had failed too. A scan you start now clears it. History still lists what was left out and why.
 - **Finished PadMint player checks are found even when the temporary folder is too big to scan whole.** Each `padmint-player-check.*` folder is now also scanned on its own and, once untouched for the time you chose, listed whole as Rebuildable, "Finished PadMint player check". Before, they were found only inside a full scan of the temporary folder. Here 53 checks made it 180 GiB and 3.3 million files: a full scan still read it (108 seconds of its 300, under its 5 million entries), but a few dozen more checks would pass that limit, and the quick priority scan (100,000 entries) never reads it. One an app has open isn't listed, and nothing inside one is offered piece by piece.
 
 ## Windows 0.1.4

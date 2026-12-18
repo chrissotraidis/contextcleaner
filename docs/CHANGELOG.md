@@ -2,10 +2,14 @@
 
 What changed in each release. Each version's [validation record](validation) says what was checked, and on what.
 
-## Unreleased
+## 0.30.1
+
+Reconciles 0.28.0–0.30.0 with `main` and brings both sets of fixes together.
 
 - **"Nothing copied" no longer stays in the footer after you scan again.** When every ticked folder was left out of a Trash command, for example because it changed since the scan, the footer said "Nothing copied. Left out 1: 1 changed since the scan. Scan again, then try once more." That line stayed on every page after the new scan finished, until you copied something else or an hour passed, so it looked like the new scan had failed too. A scan you start now clears it. History still lists what was left out and why.
-- **Finished PadMint player checks are found even when the temporary folder is too big to scan whole.** Each `padmint-player-check.*` folder is now also scanned on its own and, once untouched for the time you chose, listed whole as Rebuildable, "Finished PadMint player check". Before, they were found only inside a full scan of the temporary folder. Here 53 checks made it 180 GiB and 3.3 million files: a full scan still read it (108 seconds of its 300, under its 5 million entries), but a few dozen more checks would pass that limit, and the quick priority scan (100,000 entries) never reads it. One an app has open isn't listed, and nothing inside one is offered piece by piece.
+- **Finished PadMint player checks are found even when the temporary folder is too big to scan whole.** Each `padmint-player-check.*` folder is now also scanned on its own and, once untouched for the time you chose, listed whole as Rebuildable, "Finished PadMint player check", without game-file checks holding it back even when scanned on its own. Before, they were found only inside a full scan of the temporary folder. Here 53 checks made it 180 GiB and 3.3 million files: a full scan still read it (108 seconds of its 300, under its 5 million entries), but a few dozen more checks would pass that limit, and the quick priority scan (100,000 entries) never reads it. One an app has open isn't listed, and nothing inside one is offered piece by piece.
+- **Development build staging and tests.** `build-version.sh` stages builds inside `.noindex` folders so Spotlight lists only the installed app, and `test-preserving.sh` resolves symlinked output directories (such as `/tmp`) to their real path.
+- Validation: 486 Mac checks pass (`./test-preserving.sh`, 0 compiler warnings).
 
 ## 0.30.0 and Windows 0.1.6 (built, not published)
 

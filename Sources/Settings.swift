@@ -38,7 +38,7 @@ struct GeneralSettings: View {
                     LabeledContent("Next check") { Text(next <= Date() ? "Within 5 minutes" : next.formatted(.relative(presentation: .named))).foregroundStyle(.secondary) }
                 }
             } header: { Text("Scheduled checks") } footer: {
-                Text("A quick check of your watched and growing folders first, then the ones checked longest ago, so sizes stay current between full scans. It runs only while Context Cleaner is open, and reads sizes only.")
+                Text("A quick check of your watched and growing folders first, then the ones checked longest ago, so sizes stay current between full scans. It runs only while Context Cleaner is open, and only reads.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -57,7 +57,7 @@ struct GeneralSettings: View {
                 }
                 Button("How It Works…") { showingAccessHelp = true }.buttonStyle(.link)
             } header: { Text("Permission") } footer: {
-                Text("Optional. Context Cleaner only reads sizes and dates either way. After turning it on in System Settings, quit and reopen Context Cleaner.").font(.caption).foregroundStyle(.secondary)
+                Text("Optional. Context Cleaner only reads, either way. After turning it on in System Settings, quit and reopen Context Cleaner.").font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Picker(selection: Binding(get: { chosenTerminal(terminalID).id }, set: { terminalID = $0 })) {
@@ -74,6 +74,7 @@ struct GeneralSettings: View {
             } footer: {
                 Text("Context Cleaner never deletes files; you choose what goes to the Trash. \(model.records.count) \(model.records.count == 1 ? "scan" : "scans") and \(model.capacity.count) disk \(model.capacity.count == 1 ? "reading" : "readings") are saved on this Mac.").font(.caption).foregroundStyle(.secondary)
             }
+            UpdateSettings()
         }.formStyle(.grouped)
         .sheet(isPresented: $showingAccessHelp) { AccessHelp() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in fullDiskAccess = hasFullDiskAccess() }
@@ -108,7 +109,7 @@ struct ScanningSettings: View {
                 action("New folders", "Finds new project, cache and device folders without measuring them. " + (model.preferences.lastDiscovery.map { "Last looked \($0.formatted(.relative(presentation: .named)))." } ?? ""),
                        symbol: "folder.badge.plus", button: "Look Now") { model.discover() }
             } header: { Text("Scan now") } footer: {
-                Text("Scans only read folder sizes and dates. They never open, change or delete files.").font(.caption).foregroundStyle(.secondary)
+                Text("Scans read folder sizes and dates, and read a game file only to compare it with one of the same size in a project's ref folder. They never change or delete files.").font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 DisclosureGroup("Limits for very large folders", isExpanded: $advanced) {
@@ -311,7 +312,7 @@ struct ScanPlanView: View {
                 Text(lastFull.map { "Last full scan \($0.finishedAt.formatted(.relative(presentation: .named))) · took \(elapsedLabel($0.finishedAt.timeIntervalSince($0.startedAt)))" } ?? "No full scan yet")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text("Measures how much space each place below takes and when it was last used, so the answers stay current. It only reads: nothing is opened, changed or deleted.")
+            Text("Measures how much space each place below takes and when it was last used, so the answers stay current. It only reads: nothing is changed or deleted.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 9) {
                 ForEach(groups) { group in
@@ -357,10 +358,10 @@ struct ScanPlanView: View {
             }.padding(16).background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
             DisclosureGroup(isExpanded: $showHow) {
                 VStack(alignment: .leading, spacing: 8) {
-                    fact("doc.text.magnifyingglass", "Reads", "The names, sizes and last-changed dates of files in the places above, plus a few small metadata files such as git's pointers and Ollama's manifests. It doesn't read what's in your files, and it leaves iCloud files that aren't downloaded in iCloud.")
+                    fact("doc.text.magnifyingglass", "Reads", "The names, sizes and last-changed dates of files in the places above, plus a few small metadata files such as git's pointers and Ollama's manifests. It doesn't read what's in your files, except a game file (a disc image or ROM) with a file of the same size in a project's ref folder, which it reads to see if the two are the same. It leaves iCloud files that aren't downloaded in iCloud.")
                     fact("terminal", "Runs, read-only", "git (status, log, rev-list and similar) in project folders, to see what's committed and pushed, with no fetch. lsof, to see which apps have files open. xcrun simctl list, for simulators.")
                     fact("internaldrive", "Saves", "Paths, sizes and dates, on this Mac only, in ~/Library/Application Support/Context Cleaner.")
-                    fact("hand.raised", "Never touches", "Your files are never opened, changed, moved or deleted, and nothing goes over the network. The Trash commands it copies run only when you paste them.")
+                    fact("hand.raised", "Never touches", "Your files are never changed, moved or deleted, and nothing about them goes over the network. The only network use is a daily check of GitHub for a newer Context Cleaner, which you can turn off in Settings. The Trash commands it copies run only when you paste them.")
                     fact("lock", "Asks", "macOS may ask before it reads other apps' data or your Documents; the scan waits for your answer. Full Disk Access, in Settings, skips the questions.")
                     Text("Steps: it looks for new folders in these places, measures each one, four at a time, then compares with the last scan and updates every answer. Only these places, not your whole disk. You can stop at any time.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -379,5 +380,55 @@ struct ScanPlanView: View {
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(busy)
             }
         }.padding(24).frame(width: 600)
+    }
+}
+// MARK: - Updates
+
+/// Settings › General › Updates: whether to check, what was found, and the button that installs it.
+struct UpdateSettings: View {
+    @ObservedObject private var updater = Updater.shared
+    @AppStorage(Updater.enabledKey) private var enabled = true
+    var body: some View {
+        Section {
+            Toggle(isOn: $enabled) { Label("Keep Context Cleaner up to date", systemImage: "arrow.down.circle") }
+                .onChange(of: enabled) { _, on in if on { updater.check() } }
+            LabeledContent("Version \(updater.currentText)") {
+                HStack(spacing: 10) {
+                    Text(statusText).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+                    if case .ready = updater.state { Button("Restart Now") { updater.restartNow() }.buttonStyle(.borderedProminent) }
+                    else { Button("Check Now") { updater.check() }.disabled(updater.state == .checking || isDownloading) }
+                }
+            }
+        } header: { Text("Updates") } footer: {
+            Text("Once a day Context Cleaner asks GitHub for the latest release. A newer one is downloaded, checked against the release's checksum and its developer signature, and installed when you quit or choose Restart Now; the old version goes to the Trash. This is the only time it uses the network. Your folders and scans never leave this Mac.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var isDownloading: Bool { if case .downloading = updater.state { return true }; return false }
+    private var statusText: String {
+        switch updater.state {
+        case .idle: return updater.lastCheck.map { "Checked " + $0.formatted(.relative(presentation: .named)) } ?? (enabled ? "Not checked yet" : "Off")
+        case .checking: return "Checking…"
+        case .upToDate: return "Up to date"
+        case .downloading(let v): return "Downloading \(v)…"
+        case .ready(let v): return "\(v) is ready"
+        case .failed(let why): return why
+        }
+    }
+}
+/// In the sidebar, only when an update is downloaded and checked: one line and Restart.
+struct UpdateNotice: View {
+    @ObservedObject private var updater = Updater.shared
+    var body: some View {
+        if case .ready(let version) = updater.state {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Version \(version) is ready", systemImage: "arrow.down.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+                HStack(spacing: 8) {
+                    Button("Restart Now") { updater.restartNow() }.controlSize(.small)
+                    if let page = updater.release?.page { Link("What's New", destination: page).font(.caption) }
+                }
+                if updater.enabled { Text("Or it installs when you quit.").font(.caption2).foregroundStyle(.secondary) }
+            }.padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 }

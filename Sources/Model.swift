@@ -157,7 +157,9 @@ struct FolderRow: Identifiable {
         if let cached = adviceCache.value[m.profile.path], cached.observedAt == m.observedAt, cached.bytes == m.allocatedBytes, cached.state == m.state { return cached.advice }
         let path = m.profile.path
         let worktree: WorktreeGit? = isWorktreeFolder(path) ? (worktrees[path].map { .read($0) } ?? (projectsRead ? .noRepository : .unread)) : nil
-        var value = advice(for: m, policy: preferences.policy(path), devices: simDevices, project: project(for: path), worktree: worktree)
+        let games = gameCopies[path]
+        var value = advice(for: m, policy: preferences.policy(path), devices: simDevices, project: project(for: path), worktree: worktree, games: games)
+        if let games, games.released, holdsGameFiles(m), value.verdict != .keep { value.reason += " " + gameCopyNote(games) }
         if m.profile.category != .virtualMachine, let held = vmDisk(in: path, disks: vmDisks) {
             // Never in a Trash command: the machine wouldn't start or resume without it.
             value = Advice(verdict: .keep, reason: "Holds \((held.disk as NSString).lastPathComponent), a drive the Parallels machine \(held.vm) uses. Without it, \(held.vm) won't start or resume.",
@@ -174,11 +176,49 @@ struct FolderRow: Identifiable {
             held.short = "Checking git…"
             value = held
         }
+        // An older dated backup with a newer one of the same name beside it, read from the folder it sits in.
+        let name = (path as NSString).lastPathComponent
+        if value.verdict == .check, m.profile.category == .backup || looksIrreplaceable(name),
+           let newer = newerDatedSibling(name, siblings: (try? FileManager.default.contentsOfDirectory(atPath: (path as NSString).deletingLastPathComponent)) ?? []) {
+            value.reason += " A newer backup with the same name, \(newer.name) from \(newer.date.formatted(.dateTime.month(.abbreviated).day())), sits beside it."
+            value.short = "Newer one beside it"
+        }
         adviceCache.value[m.profile.path] = AdviceEntry(observedAt: m.observedAt, bytes: m.allocatedBytes, state: m.state, advice: value)
         return value
     }
     /// Git activity for the projects that scanned folders belong to, keyed by project root. Read-only.
     @Published var projects: [String: ProjectActivity] = [:] { didSet { discoveryVersion += 1 } }
+    /// For each scanned folder holding game files, what a look through it found: which game files are copies of ones kept in
+    /// a project's ref folder, or build output made from one, and what holds the rest. Read in the background after a scan.
+    @Published private(set) var gameCopies: [String: GameRelease] = [:] { didSet { discoveryVersion += 1 } }
+    @Published private(set) var checkingGameCopies = false
+    /// The scan each look was made for, so a folder is looked through again only after it's scanned again.
+    private var gameCopiesSeen: [String: Date] = [:]
+    /// Looks through every scanned folder holding game files, against the ref folders in ~/GitHub and ~/Developer. Read-only:
+    /// names and sizes, and a file is read in full only when a ref folder holds one of the same size.
+    func refreshGameCopies() {
+        guard !checkingGameCopies else { return }
+        let targets = latest.filter { m in
+            holdsGameFiles(m) && !gone.contains(m.profile.path) && looksThroughForGameFiles(m.profile.path, folder: m) && gameCopiesSeen[m.profile.path] != m.observedAt
+        }
+        guard !targets.isEmpty else { return }
+        checkingGameCopies = true
+        DispatchQueue.global(qos: .utility).async {
+            KeptGameFiles.shared.refresh()
+            // Four at a time, as a scan reads folders.
+            let turn = DispatchSemaphore(value: 4)
+            let releases = parallelMap(targets) { m -> GameRelease in
+                turn.wait(); defer { turn.signal() }
+                return lookForGames(m.profile.path, limit: 5_000_000, seconds: 120, kept: .shared).release
+            }
+            DispatchQueue.main.async {
+                var copies = self.gameCopies
+                for (index, m) in targets.enumerated() { copies[m.profile.path] = releases[index]; self.gameCopiesSeen[m.profile.path] = m.observedAt }
+                self.gameCopies = copies
+                self.checkingGameCopies = false
+            }
+        }
+    }
     /// What git has of each whole Codex worktree folder, keyed by the folder. Read-only.
     @Published var worktrees: [String: RepoBackup] = [:] { didSet { discoveryVersion += 1 } }
     /// Whether git activity has been read at least once since launch.
@@ -566,6 +606,7 @@ struct FolderRow: Identifiable {
         loadSimDevices()
         refreshGone()
         refreshProjects()
+        refreshGameCopies()
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.considerLookingElsewhere() }
     }
     // Derived state is rebuilt only when its inputs change; SwiftUI reads these many times per frame.
@@ -616,7 +657,9 @@ struct FolderRow: Identifiable {
     }
     var latest: [FolderMeasurement] { refreshDerived(); return derived.latest }
     /// Everything the Overview needs, computed once per change of records or preferences.
-    struct OverviewSnapshot { var groups: [StorageGroup] = []; var total: Int64 = 0; var measuredBySize: [FolderMeasurement] = []; var growthCount = 0; var watchingCount = 0; var attentionCount = 0; var pendingCount = 0; var safe: [FolderMeasurement] = []; var safeBytes: Int64 = 0 }
+    struct OverviewSnapshot { var groups: [StorageGroup] = []; var total: Int64 = 0; var measuredBySize: [FolderMeasurement] = []; var growthCount = 0; var watchingCount = 0; var attentionCount = 0; var pendingCount = 0; var safe: [FolderMeasurement] = []; var safeBytes: Int64 = 0
+        /// Of those that couldn't be scanned, the folders macOS keeps private: Full Disk Access reads them.
+        var blockedCount = 0 }
     private var overviewCache: (key: String, validUntil: Date, value: OverviewSnapshot) = ("", .distantPast, OverviewSnapshot())
     var overview: OverviewSnapshot {
         let key = derivedKey + "|\(preferencesVersion)|\(discoveryVersion)"
@@ -632,8 +675,11 @@ struct FolderRow: Identifiable {
             if delta > 0 && delta >= (policy.growthThresholdBytes ?? 0) && !policy.expected && (policy.reviewAfter ?? .distantPast) <= now { growthCount += 1 }
         }
         var attention = Set<String>()
+        var blocked = 0
         // Folders that are gone aren't a problem to fix; they simply leave the lists.
-        for item in current where !excluded(item.profile.path) && !gone.contains(item.profile.path) && [.inaccessible, .limited, .failed].contains(item.state) { attention.insert(item.profile.path) }
+        for item in current where !excluded(item.profile.path) && !gone.contains(item.profile.path) && [.inaccessible, .limited, .failed].contains(item.state) {
+            if attention.insert(item.profile.path).inserted && item.privacyBlocked { blocked += 1 }
+        }
         let known = Set(current.map { $0.profile.path })
         let pendingCount = discovery.profiles.filter { !known.contains($0.path) && !excluded($0.path) && !fileOnly.contains($0.path) }.count
         let watching = preferences.locations.filter { ($0.value.isWatched) && !excluded($0.key) }.count
@@ -641,7 +687,7 @@ struct FolderRow: Identifiable {
         let snapshot = OverviewSnapshot(groups: groups, total: groups.reduce(0) { $0 + $1.bytes },
                                         measuredBySize: measured.sorted { ($0.allocatedBytes ?? 0) > ($1.allocatedBytes ?? 0) },
                                         growthCount: growthCount, watchingCount: watching, attentionCount: attention.count,
-                                        pendingCount: pendingCount, safe: safe, safeBytes: uniqueAllocatedTotal(safe))
+                                        pendingCount: pendingCount, safe: safe, safeBytes: uniqueAllocatedTotal(safe), blockedCount: blocked)
         overviewCache = (key, nextReviewDeadline, snapshot)
         return snapshot
     }
@@ -680,7 +726,7 @@ struct FolderRow: Identifiable {
         return baseMeasures().map { FolderRow(measurement: $0, policy: preferences.policy($0.profile.path), change: growthSummary($0.profile.path), advice: adviceFor($0), gone: gone.contains($0.profile.path)) }.filter { row in
             let p = row.measurement.profile
             if let categoryFilter, p.category != categoryFilter { return false }
-            guard search.isEmpty || (p.path + p.name + p.associatedApp + (p.project ?? "") + row.policy.tags.joined()).localizedCaseInsensitiveContains(search) else { return false }
+            guard search.isEmpty || (p.path + p.name + p.associatedApp + (p.project ?? "") + row.policy.tags.joined() + row.advice.short).localizedCaseInsensitiveContains(search) else { return false }
             return include(row, p)
         }
     }
@@ -731,6 +777,14 @@ struct FolderRow: Identifiable {
         let value = (items.count, items.reduce(Int64(0)) { $0 + (own[normalized($1.profile.path)] ?? 0) })
         totalsCache.value[verdict] = value
         return value
+    }
+    /// Review first by each folder's short reason ("Holds game files"), biggest first. Each byte counts once, for the
+    /// innermost folder, as in the tile, so the reasons add up to its total.
+    func reviewReasons() -> [(reason: String, count: Int, bytes: Int64)] {
+        let own = exclusiveBytes(Verdict.allCases.flatMap { verdictGroups[$0] ?? [] })
+        return Dictionary(grouping: verdictGroups[.check] ?? []) { adviceFor($0).short }
+            .map { (reason: $0.key, count: $0.value.count, bytes: $0.value.reduce(Int64(0)) { $0 + (own[normalized($1.profile.path)] ?? 0) }) }
+            .sorted { $0.bytes > $1.bytes }
     }
     private func include(_ row: FolderRow, _ p: FolderProfile) -> Bool {
         // Folders that are gone leave every list. Kept and turned-off folders live in their own view.
@@ -828,18 +882,73 @@ struct FolderRow: Identifiable {
         let bucket = Int(Date().timeIntervalSince1970 / 600)
         let key = "\(recordsVersion)|\(preferencesVersion)|\(discoveryVersion)|\(quietHours)|\(bucket)|\(trashedSinceScan.count)|\(vanished.count)"
         if suggestionCache.key == key { return suggestionCache.value }
+        let value = computeSuggestions(quietHours: quietHours)
+        suggestionCache = (key, value)
+        return value
+    }
+    /// Free up space's list for one untouched time, the same way the list is built.
+    private func computeSuggestions(quietHours: Int) -> [Suggestion] {
         let items = baseMeasures().filter { !isExcluded($0.profile.path) }
         // Items you moved to the Trash leave the list at once, including old items inside folders, which no scan has seen go yet.
         // Whole folders follow the same rule as every Trash command; old items inside a folder are judged by the folder's rules.
         let byPath = Dictionary(items.map { ($0.profile.path, $0) }, uniquingKeysWith: { a, _ in a })
         let value = suggestions(items, advice: { self.adviceFor($0) }, gone: gone, quiet: TimeInterval(quietHours) * 3600, minimum: Self.suggestionMinimum,
-                                itemized: Set(preferences.customRoots.map(normalized)).union(items.filter { $0.profile.associatedApp == codexHomeApp }.map(\.profile.path)))
+                                itemized: Set(preferences.customRoots.map(normalized)).union(items.filter { $0.profile.associatedApp == codexHomeApp }.map(\.profile.path)), gameCopies: gameCopies)
             .filter { !trashedSinceScan.contains($0.path) && !vanished.contains($0.path) && ($0.owner != nil || byPath[$0.path].map(mayTrashWhole) ?? false)
                 && vmDisk(in: $0.path, disks: vmDisks) == nil }
-        suggestionCache = (key, value)
+        return value
+    }
+    /// What each shorter untouched time would add to the list: total and the part that loses nothing. Cached like the list.
+    struct WindowTotal: Equatable { let hours: Int; let bytes: Int64; let lossless: Int64 }
+    private var windowCache: (key: String, value: [WindowTotal]) = ("", [])
+    /// atLeastGiB follows Free Up Space's size filter, so what a shorter time adds matches what the list would show.
+    func shorterWindows(atLeastGiB: Int) -> [WindowTotal] {
+        let bucket = Int(Date().timeIntervalSince1970 / 600)
+        let key = "\(recordsVersion)|\(preferencesVersion)|\(discoveryVersion)|\(quietHours)|\(bucket)|\(trashedSinceScan.count)|\(vanished.count)|\(atLeastGiB)"
+        let minimum = Int64(atLeastGiB) << 30
+        func sized(_ list: [Suggestion]) -> [Suggestion] { list.filter { $0.bytes >= minimum } }
+        if windowCache.key == key { return windowCache.value }
+        let now = sized(suggestionList)
+        let current = now.reduce(Int64(0)) { $0 + $1.bytes }
+        let currentLossless = now.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes }
+        let value = [168, 24].filter { $0 < quietHours }.map { hours -> WindowTotal in
+            let list = sized(computeSuggestions(quietHours: hours))
+            let added = list.reduce(Int64(0)) { $0 + $1.bytes } - current
+            // "of it nothing lost" is a part of what's added, so it's never shown as more than that.
+            return WindowTotal(hours: hours, bytes: added, lossless: min(added, list.filter(\.losesNothing).reduce(Int64(0)) { $0 + $1.bytes } - currentLossless))
+        }.filter { $0.bytes >= 1 << 30 }
+        windowCache = (key, value)
         return value
     }
     /// Paths a Trash command moved since the last scan. Cleared when a scan is saved.
+    /// A quick look inside one Free Up Space item: what fills it, read when you open its row. Sizes and dates only.
+    /// games is set only for an item the check before copying looks through, so "a Trash command leaves it out" is true.
+    struct Peek { let children: [ChildSummary]; let kinds: [FileTypeSummary]; let state: MeasurementState; let games: String?; var at = Date() }
+    @Published private(set) var peeks: [String: Peek] = [:]
+    @Published private(set) var peeking: Set<String> = []
+    func peek(_ path: String) {
+        // A look is kept for ten minutes; after that, opening the row reads it again.
+        guard peeks[path].map({ Date().timeIntervalSince($0.at) >= 600 }) ?? true, !peeking.contains(path) else { return }
+        peeking.insert(path)
+        let prefs = preferences
+        let checked = walkedForGameFiles(path, Dictionary(latest.map { ($0.profile.path, $0) }, uniquingKeysWith: { a, _ in a }))
+        // Once its folder has been looked through, an item that holds only game files that can be had again isn't left out.
+        let known = (gameCopies[path] ?? gameCopies[(path as NSString).deletingLastPathComponent]).flatMap { $0.complete ? $0 : nil }
+        let leftOut = checked && (known?.holds(path) ?? true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let profile = FolderProfile(path: path, name: (path as NSString).lastPathComponent, category: .unknown, project: nil, associatedApp: "", explanation: "", consequence: "", evidence: [])
+            let m = TreeMeasure.measure(profile, preferences: prefs, cancellation: Cancellation(), activity: [], activityAvailable: false, limits: ScanLimits(seconds: 20, entries: 2_000_000))
+            let peek = Peek(children: Array((m.contents?.children ?? []).prefix(6)), kinds: Array((m.contents?.fileTypes ?? []).prefix(4)),
+                            state: m.state, games: m.state == .measured && leftOut ? gameFiles(m) : nil)
+            DispatchQueue.main.async { self.peeks[path] = peek; self.peeking.remove(path) }
+        }
+    }
+    /// Whether the check before copying walks this item for game files and ref-style folders: everything except
+    /// simulators Xcode lists and what a tool owns and makes again. An item inside a scanned folder goes by its folder.
+    private func walkedForGameFiles(_ path: String, _ byPath: [String: FolderMeasurement]) -> Bool {
+        guard simulatorID(path) == nil else { return false }
+        return looksThroughForGameFiles(path, folder: byPath[path] ?? byPath[(path as NSString).deletingLastPathComponent])
+    }
     @Published private(set) var trashedSinceScan: Set<String> = []
     /// Suggestions that are no longer on disk, however they went: a Trash command, Finder, or a tool cleaning up.
     /// They leave the list at once, so a copy never offers what's already gone.
@@ -872,7 +981,9 @@ struct FolderRow: Identifiable {
         guard emulator || simulatorID(path) != nil || ![.virtualMachine, .simulator, .history, .appData, .model].contains(category), !path.hasSuffix("/CoreSimulator/Devices"),
               !isExcluded(path), !preferences.policy(path).isKept, !gone.contains(path),
               // A folder Codex made in your home folder is offered item by item; a command never moves a folder right in your home folder.
-              m.profile.associatedApp != codexHomeApp else { return false }
+              m.profile.associatedApp != codexHomeApp,
+              // Nor one holding game files, disc images and ROMs don't download again, unless every one can be had again.
+              !holdsGameFiles(m) || gameCopies[path]?.released == true else { return false }
         if Coverage.entries.contains(where: { $0.path(home: home) == path }) && !cache.contains(category) { return false }
         return adviceFor(m).verdict != .keep
     }
@@ -953,6 +1064,9 @@ struct FolderRow: Identifiable {
         let items = paths.filter(allowed).map { (path: $0, seen: simulatorID($0) != nil ? now : knownSeen[$0] ?? seenDate($0)) }
         // Worktrees offered because git had everything in them get the same git check again, in full.
         let cleanTrees = paths.filter { isWorktreeFolder($0) && worktrees[$0]?.keepsEverything == true }
+        // Every item is walked for game files and ref-style folders, at any depth, except caches tools own and simulators.
+        let byPath = Dictionary(latest.map { ($0.profile.path, $0) }, uniquingKeysWith: { a, _ in a })
+        let gameChecked = Set(paths.filter { walkedForGameFiles($0, byPath) })
         state.start(paths)
         DispatchQueue.global(qos: .userInitiated).async {
             let snapshot = ActivitySnapshot.capture()
@@ -961,6 +1075,24 @@ struct FolderRow: Identifiable {
             if !snapshot.available { for path in result.ready { result.leftOut[path] = .unchecked }; result.ready = [] }
             for path in refused { result.leftOut[path] = .unsafe }
             for path in originals { result.leftOut[path] = .originals }
+            // Disc images, ROMs or a ref folder anywhere inside: left out, however the item was ticked. One too big to walk
+            // in time is left out too, since what's in it can't be promised.
+            let walked = result.ready.filter { gameChecked.contains($0) }
+            // Copies of game files kept in a ref folder, and build output made from one, don't hold an item back.
+            if !walked.isEmpty { KeptGameFiles.shared.refresh(maxAge: 1800) }
+            // Four at a time, as a scan reads folders. All at once they slow each other until big ones run out of
+            // time and are left out as too big, though each is quick on its own.
+            let turn = DispatchSemaphore(value: 4)
+            let games = parallelMap(walked) { path -> GameCheck in turn.wait(); defer { turn.signal() }; return gameDataInside(path, kept: .shared) }
+            for (index, path) in walked.enumerated() {
+                switch games[index] {
+                case .none: continue
+                case .found: result.leftOut[path] = .gameFiles
+                case .unchecked: result.leftOut[path] = .tooBigToCheck
+                case .unreadable: result.leftOut[path] = .unreadable
+                }
+                result.ready.removeAll { $0 == path }
+            }
             // Projects offered as backed up must still be: git is asked again, in full.
             let projects = backedUp.filter { result.ready.contains($0) }
             let projectStates = parallelMap(projects, readRepoBackup)
@@ -1239,7 +1371,8 @@ struct FolderRow: Identifiable {
         scan(only: [path])
     }
     /// only: scan just these folders, such as everything under Couldn't Scan. selectedOnly scans the selected folder.
-    func scan(selectedOnly: Bool = false, watchedOnly: Bool = false, priorityOnly: Bool = false, only paths: [String]? = nil) {
+    /// then runs once the scan is saved.
+    func scan(selectedOnly: Bool = false, watchedOnly: Bool = false, priorityOnly: Bool = false, only paths: [String]? = nil, then: (() -> Void)? = nil) {
         guard !running, !inspecting, !discovering, store != nil else { return }
         if selectedOnly, let selected, preferences.excluded(selected) { error = "This location is excluded. Include it again before scanning."; return }
         let only = paths.map { $0.filter { !preferences.excluded($0) } } ?? (selectedOnly ? [selected].compactMap { $0 } : nil)
@@ -1294,7 +1427,7 @@ struct FolderRow: Identifiable {
                 }
             }
             DispatchQueue.main.async {
-                self.records = droppingOldContents(self.records + [record]); self.trashedSinceScan = []; self.vanished = []; self.refreshVolume(); self.refreshGone(); self.loadSimDevices(); self.refreshProjects()
+                self.records = droppingOldContents(self.records + [record]); self.trashedSinceScan = []; self.vanished = []; self.refreshVolume(); self.refreshGone(); self.loadSimDevices(); self.refreshProjects(); self.refreshGameCopies()
                 // "Nothing copied … Scan again" is out of date once you've scanned again. A background check leaves it showing.
                 if !priorityOnly, self.trashWatch?.paths.isEmpty == true { self.trashWatch = nil }
                 do { try self.store?.append(record) }
@@ -1304,8 +1437,20 @@ struct FolderRow: Identifiable {
                 self.lastResult = scanOutcome(record, grew: grew)
                 self.running = false; self.progress = self.lastResult ?? record.resultSummary
                 self.considerLookingElsewhere()
+                then?()
             }
         }
+    }
+    /// After a copy left items out because they changed since the scan: scans only the folders they're in, then copies the
+    /// command again for everything that was ticked, so the new command replaces the old one.
+    func scanChangedAndCopy() {
+        guard let watch = trashWatch else { return }
+        let changed = watch.leftOut.filter { $0.value == .changed }.map(\.key)
+        guard !changed.isEmpty else { return }
+        let measured = Set(latest.map(\.profile.path))
+        let folders = Array(Set(changed.map { measured.contains($0) ? $0 : ($0 as NSString).deletingLastPathComponent })).sorted()
+        let again = watch.paths + changed
+        scan(only: folders) { [weak self] in self?.copyTrash(again) }
     }
     func inspectChildren(_ item: FolderMeasurement, simulatorApps: Bool = false) {
         guard !inspecting, !running, store != nil, !preferences.excluded(item.profile.path) else { return }

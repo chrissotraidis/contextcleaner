@@ -242,6 +242,120 @@ Resolve-CCAnswer $gm ([pscustomobject]@{ Rule = 'game'; Repo = $null; LookInside
 Check 'a Steam game says when it was last played and offers Uninstall in Steam' ($gm.Reason -like 'Last played *' -and $gm.Action -eq 'steam-uninstall:620') ($gm.Reason + ' / ' + $gm.Action)
 Check 'a copied command quotes paths so PowerShell expands nothing' ((ConvertTo-CCQuoted 'C:\a$b\it''s') -eq '''C:\a$b\it''''s''')
 
+# 0.1.5: game files are protected wherever they are, as on the Mac.
+Check 'game files are known by type and size' ([ContextCleaner.Disk]::IsGameFile('Melee.ISO', 2GB) -and -not [ContextCleaner.Disk]::IsGameFile('a.cue', 900) -and -not [ContextCleaner.Disk]::IsGameFile('cache.gbc', 15000) -and -not [ContextCleaner.Disk]::IsGameFile('a.bin', 2GB))
+$g = Join-Path $work 'games'
+foreach ($d in 'rom\deep\inside', 'refnest\a\b\ref', 'pkg\node_modules\lib\references', 'plain\.git\refs\heads', 'unity\Library') { New-Item -ItemType Directory -Force -Path (Join-Path $g $d) | Out-Null }
+[IO.File]::WriteAllBytes("$g\rom\deep\inside\Zelda.V64", (New-Object byte[] (200KB)))
+[IO.File]::WriteAllBytes("$g\plain\a.bin", (New-Object byte[] (200KB)))
+[IO.File]::WriteAllBytes("$g\unity\Library\a.gbc", (New-Object byte[] 15000))
+[IO.File]::WriteAllBytes("$g\pkg\node_modules\lib\references\r.js", (New-Object byte[] 10))
+Check 'the look before moving finds ROMs and ref folders at any depth' ([ContextCleaner.Disk]::FindGameData("$g\rom", 1000000, 20000) -eq '1 game file (.v64)' -and [ContextCleaner.Disk]::FindGameData("$g\refnest", 1000000, 20000) -eq 'a ref folder') ([ContextCleaner.Disk]::FindGameData("$g\rom", 1000000, 20000))
+Check 'package folders, git refs, ambiguous and tiny files are not game data' ($null -eq [ContextCleaner.Disk]::FindGameData("$g\pkg", 1000000, 20000) -and $null -eq [ContextCleaner.Disk]::FindGameData("$g\plain", 1000000, 20000) -and $null -eq [ContextCleaner.Disk]::FindGameData("$g\unity", 1000000, 20000))
+Check 'a folder too big to look through in time is unchecked' ([ContextCleaner.Disk]::FindGameData("$g\plain", 1, 20000) -eq 'unchecked')
+$gm = [ContextCleaner.Disk]::Measure("$g\rom", $null); $gp = [ContextCleaner.Disk]::Measure("$g\plain", $null)
+$ga = [ContextCleaner.Disk]::MeasureAll([string[]]@("$g\rom", "$g\refnest", "$g\plain"), [string[]]@())
+Check 'a scan counts game files and ref folders, but not git''s refs' ($gm.GameFiles -eq 1 -and $gm.GameKind -eq '.v64' -and $gp.GameFiles -eq 0 -and $gp.RefFolders -eq 0 -and $ga[0].GameFiles -eq 1 -and $ga[1].RefFolders -eq 1 -and $ga[2].RefFolders -eq 0) ('measure ' + $gm.GameFiles + '/' + $gp.RefFolders + ', all ' + $ga[0].GameFiles + '/' + $ga[1].RefFolders + '/' + $ga[2].RefFolders)
+$gi = New-TestItem 'codex-task' 60 "$g\rom"; Resolve-CCAnswer $gi (& $place 'codex-task') $null $null; $gi.GameFiles = 1; $gi.GameKind = '.v64'; Set-CCGameAnswer $gi
+$gc = New-TestItem 'cache' 60 "$g\rom"; Resolve-CCAnswer $gc (& $place 'cache') $null $null; $gc.GameFiles = 1; Set-CCGameAnswer $gc
+Check 'a folder holding game files is Review first and never offered; a cache isn''t judged by them' ($gi.Answer -eq 'Review first' -and $gi.Reason -eq 'Holds game files' -and (Test-CCHoldsGameData $gi) -and $gc.Answer -eq 'Safe to remove' -and -not (Test-CCHoldsGameData $gc)) ($gi.Reason + ' / ' + $gc.Answer)
+$gs = [pscustomobject]@{ projectRoots = @(); tracked = @(); ignored = @(); scanningOff = @(); watched = @(); coverageOff = @() }
+$moveItem = [pscustomobject]@{ Path = "$g\rom"; Latest = [datetime]::UtcNow.AddDays(1); Rule = $null }
+Check 'the mover leaves out an item holding game files; the window''s quick plan leaves the look to it' ((Test-CCStillOffered $moveItem $gs @()) -eq 'Holds 1 game file (.v64)' -and (Test-CCStillOffered $moveItem $gs @() -Quick) -ne 'Holds 1 game file (.v64)') ([string](Test-CCStillOffered $moveItem $gs @()))
+Check 'roms, isos and gamedata folders are kept like ref' ((@('roms', 'isos', 'gamedata') | Where-Object { $script:OriginalsNames -contains $_ }).Count -eq 3)
+# 0.1.6: game files that can be had again hold nothing back: copies of ones in a project's ref folder, and build output of a
+# project whose ref folder stays. A project's own ref folder, and any other game file, still do. As on the Mac.
+$k = Join-Path $work 'kept'
+function Put([string]$Relative, [byte]$Byte) { $p = Join-Path $k $Relative; New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null; [IO.File]::WriteAllBytes($p, [byte[]](,$Byte * 65536)) }
+Put 'GitHub\proj\ref\Game.z64' 7; Put 'GitHub\proj\build\macos\Game.z64' 9
+Put 'Backups\app1\GameData\Game.z64' 7; Put 'Backups\app2\Other.z64' 8
+Put 'wt\proj-x\build\Game.z64' 9; Put 'wt\proj-x\ref\Game.z64' 7; Put 'GitHub\loose\build\Game.z64' 9
+[IO.File]::WriteAllText("$k\wt\proj-x\.git", ('gitdir: ' + ("$k\GitHub\proj" -replace '\\', '/') + '/.git/worktrees/proj-x'))
+$kept = [ContextCleaner.KeptGames]::new([string[]]@("$k\GitHub"), "$k\wt")
+function KeptLook([string]$Inside) { [ContextCleaner.Disk]::FindGameData("$k\$Inside", 1000000, 20000, $kept) }
+Check 'a game file identical to one in a project''s ref folder holds nothing back' ($null -eq (KeptLook 'Backups\app1')) ([string](KeptLook 'Backups\app1'))
+Check 'a different game file of the same size still does' ((KeptLook 'Backups') -eq '1 game file (.z64)') ([string](KeptLook 'Backups'))
+Check 'build output of a project whose ref folder stays can go, in the project and in its worktrees' ($null -eq (KeptLook 'GitHub\proj\build') -and $null -eq (KeptLook 'wt\proj-x\build')) ([string](KeptLook 'wt\proj-x\build'))
+Check 'a project''s own ref folder, and a project or worktree holding one, still count' ((KeptLook 'wt\proj-x') -eq 'a ref folder' -and (KeptLook 'GitHub\proj') -eq 'a ref folder' -and (KeptLook 'GitHub\proj\ref\Game.z64') -eq 'a game file (.z64)') ((KeptLook 'wt\proj-x') + ' / ' + (KeptLook 'GitHub\proj'))
+Check 'build output of a project with no ref folder still counts' ((KeptLook 'GitHub\loose\build') -eq '1 game file (.z64)') ([string](KeptLook 'GitHub\loose\build'))
+Check 'without ref folders known, the look is as before' (([ContextCleaner.Disk]::FindGameData("$k\Backups\app1", 1000000, 20000)) -eq 'a GameData folder')
+$keptItem = New-TestItem 'codex-task' 60 "$k\GitHub\proj\build"; Resolve-CCAnswer $keptItem (& $place 'codex-task') $null $null; $keptItem.GameFiles = 1; $keptItem.GamesKept = $true; Set-CCGameAnswer $keptItem
+Check 'a folder whose game files can all be had again isn''t held back, and says why' (-not (Test-CCHoldsGameData $keptItem) -and $keptItem.Reason -ne 'Holds game files' -and $keptItem.Evidence -like '*copies of ones kept in a ref folder*') ($keptItem.Reason)
+$projects = [pscustomobject]@{ projectRoots = @("$k\GitHub") }
+Check 'By project puts a Codex worktree with the repository it came from' ([ContextCleaner.KeptGames]::CheckoutOf("$k\wt\proj-x") -eq "$k\GitHub\proj" -and (Get-CCProjectName "$k\GitHub\loose\build" $projects) -eq 'loose' -and $null -eq (Get-CCProjectName "$k\Backups\app1" $projects))
+Check 'Codex task folders are told from Codex''s own' ((Test-CCCodexTaskArea 'release-work') -and (Test-CCCodexTaskArea 'issue-investigations') -and -not (Test-CCCodexTaskArea 'memories') -and -not (Test-CCCodexTaskArea 'sessions'))
+Check 'Rust toolchains are a package cache' ([bool]($script:CacheEntries | Where-Object { $_.Path -like '*\.rustup\toolchains' }))
+
+# A second look: a game file on its own counts, small ROMs count, and the mover skips caches a tool owns.
+[IO.File]::WriteAllBytes("$g\Melee.iso", (New-Object byte[] (64KB)))
+$single = [ContextCleaner.Disk]::Measure("$g\Melee.iso", $null)
+Check 'a disc image on its own is counted as a game file' ($single.GameFiles -eq 1 -and $single.GameKind -eq '.iso')
+Check 'a 32 KB ROM counts' ([ContextCleaner.Disk]::IsGameFile('tetris.gb', 32KB) -and -not [ContextCleaner.Disk]::IsGameFile('tetris.gb', 20000))
+$cacheMove = [pscustomobject]@{ Path = "$g\rom"; Latest = [datetime]::UtcNow.AddDays(1); Rule = 'cache' }
+Check 'the mover doesn''t look through a cache a tool owns' ((Test-CCStillOffered $cacheMove $gs @()) -notlike 'Holds*' -and (Test-CCStillOffered $cacheMove $gs @()) -ne 'Too big to check for game files')
+
+# A fourth look. Folders tools fill use ref-style names for their own things; game files in them still count.
+foreach ($d in 'proj\node_modules\pkg\references', 'cxx\arm64\_deps\freetype-src\docs\reference', 'dotnet\obj\Release\net8.0\ref', 'bundled\libs\freetype\docs\reference', 'skill\.claude\skills\pdf\references',
+    'emu\tests\roms', 'emu3\docs\artifacts\ref', 'flac\test\cuesheets', 'ps1\disc', 'fw') { New-Item -ItemType Directory -Force -Path (Join-Path $g $d) | Out-Null }
+[IO.File]::WriteAllBytes("$g\emu\tests\roms\Zelda.z64", (New-Object byte[] (200KB)))
+foreach ($f in 'flac\test\cuesheets\a.cue', 'flac\test\cuesheets\b.cue', 'ps1\disc\Game.cue') { [IO.File]::WriteAllBytes("$g\$f", (New-Object byte[] 300)) }
+foreach ($f in 'flac\CMakeDetermineCompilerABI_C.bin', 'ps1\disc\Game (Track 1).bin', 'fw\firmware.bin') { [IO.File]::WriteAllBytes("$g\$f", (New-Object byte[] (200KB))) }
+function Look([string]$Inside) { [ContextCleaner.Disk]::FindGameData("$g\$Inside", 1000000, 20000) }
+$flagged = @('proj\node_modules', 'proj\node_modules\pkg', 'cxx', 'dotnet', 'dotnet\obj', 'bundled', 'skill' | Where-Object { Look $_ })
+Check 'a ticked node_modules, fetched dependencies, .NET''s obj\ref, a library''s docs\reference and a skill''s references aren''t a project''s ref folder' (-not $flagged) ($flagged -join ', ')
+New-Item -ItemType Directory -Force -Path (Join-Path $g 'dotnet8\packs\Microsoft.NETCore.App.Ref\8.0.31\ref'), (Join-Path $g 'dotnet8\sdk\8.0.425\ref') | Out-Null
+Check '.NET''s ref folders, each in a folder named for a version number, aren''t a project''s ref folder' ($null -eq (Look 'dotnet8') -and ([ContextCleaner.Disk]::Measure("$g\dotnet8", $null)).RefFolders -eq 0) ([string](Look 'dotnet8'))
+Check 'a ROM inside a tests folder still counts, and so does a ref folder under docs that isn''t the reference manual' ((Look 'emu') -eq '1 game file (.z64)' -and (Look 'emu3') -eq 'a ref folder') ((Look 'emu') + ' / ' + (Look 'emu3'))
+$noise = [ContextCleaner.Disk]::MeasureAll([string[]]@("$g\dotnet", "$g\cxx", "$g\emu3", "$g\flac", "$g\ps1"), [string[]]@())
+Check 'a scan doesn''t count those as ref folders either' ($noise[0].RefFolders -eq 0 -and $noise[1].RefFolders -eq 0 -and $noise[2].RefFolders -eq 1 -and ([ContextCleaner.Disk]::Measure("$g\dotnet", $null)).RefFolders -eq 0) ('' + $noise[0].RefFolders + '/' + $noise[1].RefFolders + '/' + $noise[2].RefFolders)
+Check 'a .cue sheet counts with a track beside it, the track counts too, and sheets with no disc don''t' ($null -eq (Look 'flac') -and (Look 'ps1') -eq '1 game file (.cue)' -and (Look 'ps1\disc\Game (Track 1).bin') -eq 'a game file (.cue)' -and (Look 'ps1\disc\Game.cue') -eq 'a game file (.cue)' -and $null -eq (Look 'fw\firmware.bin') -and $null -eq (Look 'flac\test\cuesheets\a.cue')) ((Look 'flac') + ' / ' + (Look 'ps1'))
+Check 'a scan counts a disc by its sheet and track, in a folder or as a file on its own' ($noise[3].GameFiles -eq 0 -and $noise[4].GameFiles -eq 1 -and $noise[4].GameKind -eq '.cue' -and ([ContextCleaner.Disk]::Measure("$g\ps1", $null)).GameFiles -eq 1 -and ([ContextCleaner.Disk]::Measure("$g\ps1\disc\Game (Track 1).bin", $null)).GameFiles -eq 1 -and ([ContextCleaner.Disk]::Measure("$g\fw\firmware.bin", $null)).GameFiles -eq 0) ('' + $noise[3].GameFiles + '/' + $noise[4].GameFiles)
+# A busy temporary folder whose old files are gone, such as after they were moved, is never moved whole.
+$emptied = New-Object ContextCleaner.Item
+$emptied.Path = $busy; $emptied.Name = 'busy'; $emptied.Rule = 'temp-old'; $emptied.Answer = 'Safe to remove'; $emptied.Bytes = 200MB; $emptied.Latest = [datetime]::UtcNow.AddDays(-5)
+$emptyPlan = New-CCPlan @($emptied) $mover
+Check 'a busy folder with no old files left gets no command' (-not $emptyPlan.Command -and @($emptyPlan.LeftOut).Count -eq 1 -and $emptyPlan.LeftOut[0].Why -eq 'No old files left to move') ([string]$emptyPlan.Command)
+$hand = [pscustomobject]@{ Path = $busy; Name = 'busy'; Answer = 'Safe to remove'; Rule = 'temp-old'; Bytes = 0; SharedBytes = 0; Latest = $null; Paths = [string[]]@() }
+[IO.File]::WriteAllText($planFile, (ConvertTo-Json -Depth 4 -InputObject ([pscustomobject]@{ Id = 'emptied'; Expires = [datetime]::UtcNow.AddHours(1).ToString('o'); Items = @($hand) })))
+$emptiedOut = & $ps -NoProfile -ExecutionPolicy Bypass -File $mover -Plan $planFile -Yes | Out-String
+Check 'the mover never moves a busy folder whole, even from a plan that lists no files' ((Test-Path "$busy\new.etl") -and $emptiedOut -match 'NOT moved: .*busy \(no old files left to move\)') $emptiedOut
+
+# Updates.
+Check 'versions read and compare' (((ConvertTo-CCVersion 'v0.1.4') -join '.') -eq '0.1.4' -and (Test-CCNewer (ConvertTo-CCVersion '0.1.4') (ConvertTo-CCVersion '0.1.3')) -and -not (Test-CCNewer (ConvertTo-CCVersion '0.1.3') (ConvertTo-CCVersion '0.1.3')) -and $null -eq (ConvertTo-CCVersion 'v1.x'))
+function New-TestRelease([string]$Tag, [string[]]$Assets, [switch]$Draft) { [pscustomobject]@{ tag_name = $Tag; draft = [bool]$Draft; prerelease = $false; html_url = 'https://example.invalid/' + $Tag; assets = @($Assets | ForEach-Object { [pscustomobject]@{ name = $_; browser_download_url = 'https://example.invalid/' + $_ } }) } }
+$releases = @((New-TestRelease 'v0.28.0' @('Context-Cleaner-0.28.0.dmg', 'SHA256SUMS.txt')), (New-TestRelease 'windows-v0.2.0' @('Context-Cleaner-0.2.0-windows.zip', 'SHA256SUMS.txt') -Draft),
+    (New-TestRelease 'windows-v0.1.9' @('Context-Cleaner-0.1.9-windows.zip')), (New-TestRelease 'windows-v0.1.5' @('Context-Cleaner-0.1.5-windows.zip', 'Context-Cleaner-0.1.5-windows.zip.sha256')),
+    (New-TestRelease 'windows-v0.1.2' @('Context-Cleaner-0.1.2-windows.zip', 'SHA256SUMS.txt')))
+$picked = Select-CCWindowsRelease $releases '0.1.3'
+Check 'the newest Windows release with its zip and checksum is picked; drafts, Mac releases and ones without a checksum are not' ($picked.Version -eq '0.1.5' -and $picked.ZipName -eq 'Context-Cleaner-0.1.5-windows.zip') ([string]$picked.Version)
+Check 'nothing newer means no update' ($null -eq (Select-CCWindowsRelease $releases '0.1.5'))
+$sha = 'a' * 64
+Check 'a checksum is read only for the file named' ((Get-CCSha256For ($sha + '  x.zip') 'x.zip') -eq $sha -and (Get-CCSha256For ($sha + ' *x.zip') 'x.zip') -eq $sha -and $null -eq (Get-CCSha256For ('abc  x.zip') 'x.zip') -and $null -eq (Get-CCSha256For ($sha + '  y.zip') 'x.zip'))
+# A whole update from a local release: download, checksum, unpack, then the swap once a process has ended.
+$u = Join-Path $work 'update'; $old = Join-Path $u 'installed'; $newApp = Join-Path $u 'build\Context Cleaner 9.9.9'
+New-Item -ItemType Directory -Force -Path $old, $newApp | Out-Null
+Set-Content -LiteralPath (Join-Path $old 'a.txt') -Value 'old'; Set-Content -LiteralPath (Join-Path $old 'ContextCleaner.Core.ps1') -Value "`$script:CCVersion = '0.1.3'"
+Set-Content -LiteralPath (Join-Path $newApp 'a.txt') -Value 'new'; Set-Content -LiteralPath (Join-Path $newApp 'ContextCleaner.ps1') -Value '#'
+Set-Content -LiteralPath (Join-Path $newApp 'ContextCleaner.Core.ps1') -Value "`$script:CCVersion = '9.9.9'"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipPath = Join-Path $u 'Context-Cleaner-9.9.9-windows.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($newApp, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $true)
+Set-Content -LiteralPath (Join-Path $u 'SHA256SUMS.txt') -Value ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower() + '  Context-Cleaner-9.9.9-windows.zip')
+Set-Content -LiteralPath (Join-Path $u 'bad.txt') -Value ($sha + '  Context-Cleaner-9.9.9-windows.zip')
+$fileUrl = { param($p) ([Uri]$p).AbsoluteUri }
+$feed = @([pscustomobject]@{ tag_name = 'windows-v9.9.9'; draft = $false; prerelease = $false; html_url = 'https://example.invalid'; assets = @([pscustomobject]@{ name = 'Context-Cleaner-9.9.9-windows.zip'; browser_download_url = (& $fileUrl $zipPath) }, [pscustomobject]@{ name = 'SHA256SUMS.txt'; browser_download_url = (& $fileUrl (Join-Path $u 'SHA256SUMS.txt')) }) })
+[IO.File]::WriteAllText((Join-Path $u 'feed.json'), (ConvertTo-Json -InputObject $feed -Depth 4))
+$env:CC_UPDATE_FEED = & $fileUrl (Join-Path $u 'feed.json')
+$found = Find-CCUpdate
+$bad = [pscustomobject]@{ Version = '9.9.9'; ZipName = 'Context-Cleaner-9.9.9-windows.zip'; Zip = (& $fileUrl $zipPath); Sums = (& $fileUrl (Join-Path $u 'bad.txt')) }
+$refused = $null; try { Save-CCUpdate $bad | Out-Null } catch { $refused = $_.Exception.Message }
+Check 'a download that doesn''t match its checksum is refused' ($refused -like '*checksum*') ([string]$refused)
+$staged = Save-CCUpdate $found
+$ended = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c exit' -PassThru -WindowStyle Hidden; $ended.WaitForExit()
+$run = Start-Process -FilePath (Get-CCPowerShell) -ArgumentList (Get-CCInstallArguments $ended.Id $staged $old -KeepBackup) -PassThru -Wait -WindowStyle Hidden
+Check 'an update is found, checked, unpacked and swapped in once the app has closed' ($found.Version -eq '9.9.9' -and $run.ExitCode -eq 0 -and (Get-Content -LiteralPath (Join-Path $old 'a.txt')) -eq 'new' -and ((Get-Content -LiteralPath (Join-Path $old 'ContextCleaner.Core.ps1')) -match '9\.9\.9')) ('exit ' + $run.ExitCode + ', a.txt ' + (Get-Content -LiteralPath (Join-Path $old 'a.txt')))
+$env:CC_UPDATE_FEED = $null
+
 # Clean up: the fixture that went to the Recycle Bin, then everything else this run made.
 $shell = New-Object -ComObject Shell.Application
 foreach ($item in @($shell.Namespace(10).Items() | Where-Object { $from = [string]$_.ExtendedProperty('System.Recycle.DeletedFrom'); $from -eq $mv -or $from.StartsWith($mv + '\') })) {

@@ -31,7 +31,10 @@ struct MainView: View {
                 }
             }.navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
             .safeAreaInset(edge: .bottom) {
-                Label("Never deletes. You decide.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 8) {
+                    UpdateNotice()
+                    Label("Never deletes. You decide.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
+                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }
         } detail: {
             VStack(spacing: 0) {
@@ -155,7 +158,7 @@ struct MainView: View {
                 }
                 Text(model.progress).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text("Reading sizes only").font(.caption).foregroundStyle(.secondary)
+                Text("Only reading; nothing is changed").font(.caption).foregroundStyle(.secondary)
                 Button("Stop") { model.cancelWork() }.controlSize(.small)
             }.padding(.horizontal, 22).padding(.vertical, 8).background(Color.accentColor.opacity(0.08))
             // Reading another app's data or a protected folder makes macOS ask once, and the scan waits for the answer.
@@ -205,7 +208,7 @@ struct MainView: View {
                 }
                 HStack(spacing: 12) {
                     let hidden = model.gone.isEmpty || model.locationFilter == .excluded ? "" : " · \(model.gone.count) \(model.gone.count == 1 ? "folder" : "folders") no longer on disk \(model.gone.count == 1 ? "is" : "are") hidden"
-                    Text((model.search.isEmpty ? model.locationFilter.explanation : "\(model.rows.count) \(model.rows.count == 1 ? "match" : "matches") for “\(model.search)” in folder names, apps, projects and tags") + hidden).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Text((model.search.isEmpty ? model.locationFilter.explanation : "\(model.rows.count) \(model.rows.count == 1 ? "match" : "matches") for “\(model.search)” in folder names, apps, projects, tags and reasons") + hidden).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if model.locationFilter == .inside {
                         Button("List Them in Free Up Space") { model.showFreeUp(quietHours: 168) }.controlSize(.small)
@@ -230,7 +233,7 @@ struct MainView: View {
         } else if model.section == .needsAttention {
             blockedBanner
         } else if !model.search.isEmpty {
-            Text("\(model.rows.count) \(model.rows.count == 1 ? "match" : "matches") for “\(model.search)” in folder names, apps, projects and tags").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
+            Text("\(model.rows.count) \(model.rows.count == 1 ? "match" : "matches") for “\(model.search)” in folder names, apps, projects, tags and reasons").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 8)
         }
         // In the lists with tick boxes the bar is always there, so ticking a second row never moves the rows under the pointer.
         if model.section == .needsAttention ? model.selectionSummary != nil : !model.rows.isEmpty { selectionBar }
@@ -320,7 +323,7 @@ struct MainView: View {
                             Text("\(group.paths.count) of these sit in \(app)'s folder, which macOS keeps private to that app").font(.callout.weight(.semibold))
                             Text("Only Full Disk Access lets Context Cleaner read their sizes. Nothing is wrong with them."
                                  + (bytes > 0 ? " When last read\(when.map { ", " + $0.formatted(date: .abbreviated, time: .omitted) } ?? ""), they held \(byteLabel(bytes)) in all." : "")
-                                 + (caches ? " Install caches are Safe to remove, since the next install to a device makes them again, so with access they join Free Up Space." : "")
+                                 + (caches ? " Install caches are Safe to remove, since the next install to a device makes them again, so with access they join Free Up Space. Your terminal needs Full Disk Access too, to move them." : "")
                                  + " Stop Checking These turns this place off; turn it back on in Settings › Coverage.")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
@@ -569,6 +572,24 @@ struct MainView: View {
                 Text("Grew since the scan before").font(.headline)
                 ForEach(Array(growers), id: \.id) { row in summaryRow(row.measurement.profile, value: signedBytes(row.change.delta ?? 0), tint: .growing) }
             }
+            // Review first by reason: one click lists only the folders with that reason, through search.
+            if answer == .check {
+                let reasons = model.reviewReasons()
+                if reasons.count > 1 {
+                    Text("Why they need a look").font(.headline)
+                    ForEach(reasons.prefix(8), id: \.reason) { item in
+                        Button { model.search = item.reason } label: {
+                            HStack(spacing: 8) {
+                                Text(item.reason).lineLimit(1)
+                                Spacer()
+                                Text("\(item.count)").foregroundStyle(.secondary)
+                                Text(byteLabel(item.bytes)).frame(minWidth: 72, alignment: .trailing)
+                            }.font(.callout).monospacedDigit().contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("Lists only the \(item.count) \(item.count == 1 ? "folder" : "folders") marked \(item.reason)")
+                    }
+                    if reasons.count > 8 { Text("and \(reasons.count - 8) more reasons").font(.caption).foregroundStyle(.secondary) }
+                }
+            }
         }
         if !rows.isEmpty && model.section != .needsAttention {
             Divider()
@@ -635,7 +656,7 @@ struct MainView: View {
                 Text("You turned scanning off for this folder, so Context Cleaner doesn't read it. " + (item.state == .measured ? "Its size is from \(ageText(item.observedAt)), before that. " : "") + "It can't tell what inside could go until it's scanned again.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                 Button("Turn Scanning Back On", systemImage: "eye") { model.policy(path) { $0.excluded = false }; model.scan(selectedOnly: true) }
-                    .disabled(busy).help("Turns scanning back on for this folder and scans it now. It only reads sizes.")
+                    .disabled(busy).help("Turns scanning back on for this folder and scans it now. It only reads.")
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.ignored.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         }
         InsideBreakdown(model: model, item: item)
@@ -1019,7 +1040,7 @@ struct MainView: View {
                 SettingsLink { Text("Change…").font(.caption) }.buttonStyle(.link)
                 Spacer()
                 // The last Trash command, in one line until it's done or it expires after an hour. History keeps every one.
-                if let watch = model.trashWatch, !watch.expired { TrashWatchStatus(watch: watch) }
+                if let watch = model.trashWatch, !watch.expired { TrashWatchStatus(watch: watch, busy: model.running || model.inspecting || model.discovering) { model.scanChangedAndCopy() } }
                 else { Text("\(model.discovery.profiles.count) folders known · \(model.records.count) scans saved").font(.caption).foregroundStyle(.secondary) }
             }
         }.padding(.horizontal, 16).padding(.bottom, 10)
@@ -1231,7 +1252,10 @@ struct PolicyEditor: View {
 }
 @main struct ContextCleanerApp: App {
     @StateObject private var model = CleanerModel()
-    init() { keepReadsLocal() }
+    init() {
+        keepReadsLocal()
+        Task { @MainActor in Updater.shared.start() }
+    }
     var body: some Scene {
         WindowGroup("Context Cleaner") { MainView(model: model) }.defaultSize(width: 1480, height: 920)
             .commands {
@@ -1321,11 +1345,20 @@ struct ReportPreview: View {
 /// After you copy a Move-to-Trash command: one line in the footer saying what's still waiting and what has left its place.
 struct TrashWatchStatus: View {
     let watch: CleanerModel.TrashWatch
+    /// Whether a scan can start now.
+    var busy = false
+    /// Scans again what was left out because it changed, then copies again.
+    var scanAgain: () -> Void = {}
     @AppStorage(terminalDefaultsKey) private var terminalID = ""
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
             Text(message).lineLimit(1).truncationMode(.tail)
+            let changed = watch.leftOut.values.filter { $0 == .changed }.count
+            if changed > 0 && watch.moved.isEmpty {
+                Button("Scan \(changed == 1 ? "It" : "These \(changed)") Again and Copy") { scanAgain() }.buttonStyle(.link).disabled(busy)
+                    .help("Scans only the folders \(changed == 1 ? "it's" : "they're") in, then copies the command again for everything you ticked")
+            }
             if watch.done { Button("Open Trash") { openTrash() }.buttonStyle(.link) }
             else if !watch.paths.isEmpty && watch.moved.isEmpty {
                 let terminal = chosenTerminal(terminalID)
@@ -1339,7 +1372,10 @@ struct TrashWatchStatus: View {
         let total = watch.paths.count
         let left = watch.leftOut.isEmpty ? "" : " " + leftOutText
         if total == 0 && !watch.leftOut.isEmpty && watch.leftOut.values.allSatisfy({ $0 == .gone }) { return "Nothing to copy: already gone." }
-        if total == 0 { return "Nothing copied. " + leftOutText + " Scan again, then try once more." }
+        // What changed has its own button beside this. Game files with no copy in a ref folder stay where they are.
+        let scanHelps = watch.leftOut.values.contains { $0 == .unchecked }
+        let games = watch.leftOut.values.contains(.gameFiles) ? " Game files with no copy in a ref folder stay where they are." : ""
+        if total == 0 { return "Nothing copied. " + leftOutText + games + (scanHelps ? " Scan again, then try once more." : "") }
         if watch.done { return "Moved \(total == 1 ? "1 item" : (watch.leftOut.isEmpty ? "all " : "") + "\(total)") to the Trash, \(byteLabel(watch.movedBytes)). Empty it to get the space back." + left }
         if watch.moved.isEmpty { return "Copied a command for \(total == 1 ? "1 item" : "\(total) items"), \(byteLabel(watch.bytes)). Paste it and press Return." + left }
         return "\(watch.moved.count) of \(total) moved to the Trash, \(byteLabel(watch.movedBytes)). Waiting for the rest." + left
@@ -1352,7 +1388,7 @@ struct TrashWatchStatus: View {
     /// "Left out 2: 1 changed since the scan, 1 open in an app."
     private var leftOutText: String {
         let groups = Dictionary(grouping: watch.leftOut.values, by: { $0 })
-        let parts = [LeftOut.changed, .open, .gone, .unsafe, .unchecked, .originals].compactMap { reason in groups[reason].map { "\($0.count) \(reason.rawValue.lowercased())" } }
+        let parts = [LeftOut.gameFiles, .originals, .tooBigToCheck, .unreadable, .changed, .open, .gone, .unsafe, .unchecked].compactMap { reason in groups[reason].map { "\($0.count) \(reason.rawValue.lowercased())" } }
         return "Left out \(watch.leftOut.count): " + parts.joined(separator: ", ") + "."
     }
 }

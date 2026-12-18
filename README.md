@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8E8E93"></a>
   <img alt="Knows Codex worktrees and scratch" src="https://img.shields.io/badge/Codex-worktrees%20%26%20scratch-5E5CE6">
   <img alt="Never deletes files" src="https://img.shields.io/badge/deletes%20files-never-30D158">
-  <img alt="No network access" src="https://img.shields.io/badge/network-none-30D158">
+  <img alt="Network: update checks only" src="https://img.shields.io/badge/network-update%20checks%20only-30D158">
   <img alt="Not notarized yet" src="https://img.shields.io/badge/notarized-not%20yet-FFD60A">
   <a href="https://discord.gg/xwHfUD2bxW"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white"></a>
 </p>
@@ -41,9 +41,9 @@ Coding agents, Xcode, simulators and package managers write a lot to disk and ne
 
 ## How it works
 
-1. **Scan.** It measures the places where these tools pile up data (sizes and dates only), and reads git, read-only, for project folders.
+1. **Scan.** It measures the places where these tools pile up data (sizes and dates), and reads git, read-only, for project folders. It reads a game file only to compare it with one of the same size in a project's ref folder.
 2. **Answer.** Every folder gets one answer, with the reason and evidence on its card.
-3. **Free Up Space.** Pick how long something must have sat untouched, filter to **Nothing lost** or group **By kind**, tick what you want gone, and copy one command (⇧⌘C). Review first folders with a plain reason they may go are listed too, such as a folder git ignores that nothing has touched (Not in git) or a game version PadMint has replaced. They start unticked; Select All includes them, and copying any of them asks first. Big commands, and any with Review first items, ask once before copying. Folders works the same way: tick folders, copy one command.
+3. **Free Up Space.** Pick how long something must have sat untouched, filter to **Nothing lost** or group **By kind** or **By project** (a Codex worktree goes with its repository, with how many worktrees each project has), tick what you want gone, and copy one command (⇧⌘C). Review first folders with a plain reason they may go are listed too, such as a folder git ignores that nothing has touched (Not in git) or a game version PadMint has replaced. They start unticked; Select All includes them, and copying any of them asks first. Big commands, and any with Review first items, ask once before copying. Folders works the same way: tick folders, copy one command.
 4. **You run it.** Paste it in your terminal (Terminal, Ghostty, iTerm and others; the button beside Copy opens the one you pick in Settings). It moves each item to the Trash, prints what happened to each, and Context Cleaner records the cleanup in **History**. Put Back works.
 
 | Answer | What removing it costs |
@@ -53,7 +53,7 @@ Coding agents, Xcode, simulators and package managers write a lot to disk and ne
 | 🟠 **Review first** | It may hold something that exists only there, such as files made by hand, a backup, or a folder git ignores (Not in git). Look inside first. |
 | ⚪ **Not for the Trash** | App libraries and chat history (manage them in their apps), and folders that take no space on this Mac, such as files kept only in iCloud. |
 
-Before copying, every item is checked again: anything gone, open in an app or changed since the scan is left out. A whole Codex worktree is offered only when git has everything in it, and that's checked again too. Backups are never ticked for you, and a command never moves a whole Downloads, `~/GitHub`, `~/Developer`, virtual machine or chat history.
+Before copying, every item is checked again: anything gone, open in an app or changed since the scan is left out. So is anything holding a project's ref folder, or game files (disc images, ROMs) that can't be had again, at any depth. A game file can be had again when a project's ref folder in `~/GitHub` or `~/Developer` holds a byte-for-byte copy of it, or when it sits in build output of a project whose ref folder stays: building makes it again. A folder's name alone doesn't count inside folders tools fill, such as `node_modules` or fetched dependencies, so build folders still go. A whole Codex worktree is offered only when git has everything in it, and that's checked again too. Backups are never ticked for you, and a command never moves a whole Downloads, `~/GitHub`, `~/Developer`, virtual machine or chat history.
 
 <table>
   <tr>
@@ -71,15 +71,15 @@ Before copying, every item is checked again: anything gone, open in an app or ch
 
 Needs an Apple silicon Mac with macOS 14 or later. On macOS 14 the command uses Finder to move items; on 15 and later it uses macOS's `trash` tool.
 
-**On Windows 10 or 11:** download `Context-Cleaner-…-windows.zip` from the [Windows release](https://github.com/chrissotraidis/contextcleaner/releases/tag/windows-v0.1.4), unblock and extract it, and double-click **Context Cleaner.cmd**. Nothing to install; it runs on the Windows PowerShell every Windows has. It knows Windows' own places too (WSL and Docker disks, Steam libraries, shader caches, crash dumps, Windows Update downloads), moves what you tick to the Recycle Bin, and suggests moving games and Linux to a roomier drive instead of deleting them. See [Context Cleaner for Windows](windows/README.md).
+**On Windows 10 or 11:** download `Context-Cleaner-…-windows.zip` from the [Windows release](https://github.com/chrissotraidis/contextcleaner/releases/tag/windows-v0.1.5), unblock and extract it, and double-click **Context Cleaner.cmd**. Nothing to install; it runs on the Windows PowerShell every Windows has. It knows Windows' own places too (WSL and Docker disks, Steam libraries, shader caches, crash dumps, Windows Update downloads), moves what you tick to the Recycle Bin, and suggests moving games and Linux to a roomier drive instead of deleting them. See [Context Cleaner for Windows](windows/README.md).
 
 <details>
 <summary><b>What it looks at</b></summary>
 
 | Group | Places |
 |---|---|
-| AI tools | Codex worktrees, scratch, private work, work folders, backups, tasks and conversations, and folders Codex made right in your home folder (release checks, device backups, test runs); Claude Code's scratchpads in `/private/tmp`; Claude; Hugging Face; LM Studio; Ollama; DiffusionBee |
-| Developer tools | Build folders in `~/GitHub` and `~/Developer`, and any folder of 500 MB or more that git ignores there; Xcode DerivedData and device support; simulators; Android emulator system images and NDKs; iPhone install caches; npm, pip, uv, Yarn, pnpm, Bun, NuGet, Go, ccache, Gradle, Homebrew and Playwright caches; your temporary folder |
+| AI tools | Codex worktrees, scratch, private work, work folders, backups, tasks and conversations, and folders Codex made right in your home folder (release checks, device backups, test runs), task folders Codex tasks left in `~/.codex` and a task's work in its visualization folder; Claude Code's scratchpads in `/private/tmp`; Claude; Hugging Face; LM Studio; Ollama; DiffusionBee |
+| Developer tools | Build folders in `~/GitHub` and `~/Developer`, and any folder of 500 MB or more that git ignores there; Xcode DerivedData and device support; simulators; Android emulator system images and NDKs; iPhone install caches; npm, pip, uv, Yarn, pnpm, Bun, NuGet, Go, ccache, Gradle, Homebrew and Playwright caches; Rust toolchains and Cargo's registry; apps' caches in `~/Library/Caches` (Apple's own are left alone); your temporary folder |
 | Virtual machines | Parallels, Docker Desktop, UTM, Android emulators |
 | Games | Steam, CrossOver, OpenEmu, PadMint game versions |
 | Downloads | Your Downloads folder |
@@ -123,7 +123,7 @@ APFS shares storage between copies of files (clones), and space only comes back 
 <details>
 <summary><b>Does it send my data anywhere?</b></summary>
 
-No. No network code, accounts or analytics. Scans, settings and History are files under `~/Library/Application Support/Context Cleaner`, never rewritten.
+No. No accounts or analytics, and nothing about your folders leaves your Mac. Scans, settings and History are files under `~/Library/Application Support/Context Cleaner`, never rewritten. The one network request is a daily check of GitHub's public release list for a newer Context Cleaner (Settings › General › Updates turns it off). A new version is kept and installed only if it matches the release's checksum and is signed by the same developer, and it replaces the app when you quit or choose Restart Now; the old one goes to the Trash.
 </details>
 
 <details>
@@ -145,7 +145,7 @@ No dependencies; needs Xcode on Apple silicon.
 ```sh
 git clone https://github.com/chrissotraidis/contextcleaner.git && cd contextcleaner
 bash build-version.sh /absolute/path/to/new-output      # app, DMG and SHA-256
-bash test-preserving.sh /absolute/path/to/new-tests     # 424 checks, fixtures only
+bash test-preserving.sh /absolute/path/to/new-tests     # 483 checks, fixtures only
 ```
 
 More: [changelog](docs/CHANGELOG.md) · [design notes](docs/DESIGN.md) · [validation records](docs/validation)

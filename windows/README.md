@@ -25,16 +25,16 @@ Nothing to install: it runs on Windows PowerShell, which every Windows 10 and 11
 
 ## Get it
 
-1. Download `Context-Cleaner-…-windows.zip` from the [Windows release](https://github.com/chrissotraidis/contextcleaner/releases/tag/windows-v0.1.4), or clone this repository.
+1. Download `Context-Cleaner-…-windows.zip` from the [Windows release](https://github.com/chrissotraidis/contextcleaner/releases/tag/windows-v0.1.5), or clone this repository.
 2. Right-click the zip, choose **Properties**, tick **Unblock** and choose **OK**, then extract it anywhere.
 3. Double-click **Context Cleaner.cmd**. In **Settings**, turn on **Start menu shortcut** to open it from Start, with its icon and no console window.
 4. Choose **Scan**. It reads folder sizes and dates for about a minute and changes nothing.
 
 ## How it works
 
-1. **Scan.** It measures the places these tools pile up data (sizes and dates only), and reads git, read-only and offline, for worktrees and build folders.
+1. **Scan.** It measures the places these tools pile up data (sizes and dates), and reads git, read-only and offline, for worktrees and build folders. It reads a game file only to compare it with one of the same size in a project's ref folder.
 2. **Answer.** Every folder gets one answer, with the reason, what removing it costs, and how to get the space back yourself.
-3. **Free Up Space.** Pick how long something must have sat untouched, filter to **Nothing lost** or **Review first**, list **Biggest first** or **By kind**, and tick what you want gone. Review first items start unticked.
+3. **Free Up Space.** Pick how long something must have sat untouched, filter to **Nothing lost** or **Review first**, list **Biggest first**, **By kind** or **By project** (a Codex worktree goes with its repository), and tick what you want gone. Review first items start unticked.
 4. **Move to Recycle Bin** (or press Delete). A dialog lists what you ticked, says which are Review first, and warns if the Recycle Bin would overflow. Confirm, and each item is checked again and moved, with progress and a line for each: moved, already gone, or not moved and why. **History** lists every cleanup. Restore works until you empty the bin; that's when the space comes back. To run it yourself instead, choose **… › Copy as Command Instead** and paste it in a terminal.
 
 | Answer | What removing it costs |
@@ -76,6 +76,8 @@ Move to Recycle Bin and a copied command run the same script, `Move-ToRecycleBin
 - does nothing if the command is over an hour old;
 - refuses to run if the Recycle Bin on the drive is set to delete files immediately;
 - checks every item again: anything gone, a link or junction (anywhere along its path), a program running from it, a worktree git no longer vouches for, or anything changed since the scan is left alone;
+- looks through every item, at any depth, for game files (disc images and ROMs such as .iso, .rvz, .wbfs, .z64, .v64, .sfc, .gba, .cue, .chd, .mpq, .wad, 32 KB or more) and folders named ref, refs, reference, original, roms or isos; an item holding any, or too big to look through in time, unless every game file in it can be had again (a project's ref folder holds a byte-for-byte copy, or it sits in build output of a project whose ref folder stays), or with a folder inside that can't be read, is left alone. A ref-style name doesn't count inside folders tools fill (`node_modules`, `obj`, `_deps`, `vendor`, `tests`, `CMakeFiles`, a library's `docs\reference`), and a .cue sheet counts with a track (.bin, .img) beside it. A scan already marks such folders Review first, "Holds game files", and never offers them;
+- in a Temp folder something still writes to, moves only the old files it listed, and never the folder itself;
 - only moves things inside your home folder, your Temp folder or a project folder, and never your home folder itself, anything directly in it or in AppData except a known cache, a whole project, `Documents\Codex`, `.ssh`, OneDrive, chat history, or Context Cleaner and its data;
 - moves through the Windows Recycle Bin, with Windows' own warning if something is too big for it.
 
@@ -101,7 +103,7 @@ The window opens where you left it, shows scan progress on its taskbar button, c
 
 ## Your data
 
-Scans, plans, settings, readings and History are files in `%LOCALAPPDATA%\Context Cleaner`. No network access, accounts or analytics. A scan from the command line: `powershell -File ContextCleaner.ps1 -Scan`, or with a Markdown cleanup list: `-Report C:\path\report.md`.
+Scans, plans, settings, readings and History are files in `%LOCALAPPDATA%\Context Cleaner`. No accounts or analytics. The only network use is a daily check of GitHub's release list for a newer Windows version (Settings › Keep Context Cleaner up to date turns it off). A newer one is downloaded, must match the SHA-256 its release lists and say it's that version, and replaces the app's files when you close the window or choose Restart Now; the old files go to the Recycle Bin. A scan from the command line: `powershell -File ContextCleaner.ps1 -Scan`, or with a Markdown cleanup list: `-Report C:\path\report.md`.
 
 ## Build and test
 
@@ -116,7 +118,7 @@ The tests use a throwaway data folder (`CONTEXT_CLEANER_DATA`) and fixtures in T
 |---|---|
 | `Context Cleaner.cmd` | Opens the app |
 | `ContextCleaner.ps1`, `ContextCleaner.xaml` | The window (WPF), the daily scan and the report |
-| `ContextCleaner.Core.ps1` | Places, measuring, answers, git checks and plans. Reads only. |
+| `ContextCleaner.Core.ps1` | Places, measuring, answers, git checks, plans and the update check. It only reads your folders. |
 | `Move-ToRecycleBin.ps1` | The command you run. The only file that moves anything, and only to the Recycle Bin. |
 
 Not on Windows yet: tags (notes are there), and the Mac-only places (Xcode, simulators, Parallels).

@@ -161,6 +161,11 @@ import Foundation
               "an Android emulator goes with its .ini file, so Android Studio isn't left pointing at nothing")
         check(looksIrreplaceable("device-backups") && looksIrreplaceable("iphone-ballpad-backup-20260929") && looksIrreplaceable("phone-test-private.SU67mk") && looksIrreplaceable("SaveData")
               && !looksIrreplaceable("intermediates") && !looksIrreplaceable("kp071"), "backups, saves and private copies are recognized by name")
+        let backupDays = ["ipad-backups-20261114", "ipad-backups-20261119", "ipad-backups-20261115", "ipad-updates-20261120", "2026-11-25", "notes.txt"]
+        check(newerDatedSibling("ipad-backups-20261114", siblings: backupDays)?.name == "ipad-backups-20261119", "an older dated backup names the newest one of the same name beside it")
+        check(newerDatedSibling("ipad-backups-20261119", siblings: backupDays) == nil && newerDatedSibling("2026-10-18", siblings: backupDays) == nil
+              && newerDatedSibling("ipad-backups-20261399", siblings: ["ipad-backups-20261401"]) == nil,
+              "the newest backup, a folder named only for a date, and a name that isn't a real date have no newer one")
         let dex = Classifier.profile(path: "/Users/x/GitHub/kr/android/app/build/intermediates/project_dex_archive", home: "/Users/x", readMetadata: false)
         let parent = Classifier.profile(path: "/Users/x/GitHub/kr/android/app/build/intermediates", home: "/Users/x", readMetadata: false)
         check(dex.displayName == "kr · project_dex_archive in Android build intermediates" && parent.displayName == "kr · Android build intermediates" && dex.project == "kr",
@@ -799,6 +804,226 @@ import Foundation
         check(totals.count == 2 && totals[0].name == "Game" && totals[0].bytes == 13 * gib && totals[0].devices == ["iPad Air", "iPhone 18 Pro"], "an app's size is added up across every test device that has it, named by its app")
         let twins = simAppTotals(["d1": withDistinctNames([SimApp(bundle: "local.nightpad.shell", name: "NightPadShell", dataBytes: 4 * gib), SimApp(bundle: "com.x.nightpad", name: "NightPadShell", dataBytes: 4 * gib)])], deviceNames: [:])
         check(Set(twins.map(\.name)) == ["NightPadShell · local.nightpad.shell", "NightPadShell · com.x.nightpad"], "two apps with one name, such as an old and a new identifier, are told apart by their identifiers")
+        // 0.28: game files are protected wherever they are, not only in ref folders.
+        check(gameFilesPhrase([(".iso", 4)], bytes: nil) == "4 disc images (.iso)" && gameFilesPhrase([(".z64", 1)], bytes: gib) == "1 game ROM (.z64), 1 GiB"
+              && gameFilesPhrase([(".mpq", 7), (".iso", 1)], bytes: nil) == "8 game files (.mpq, .iso)", "game files are named by what they are: disc images, ROMs or game files")
+        func withTypes(_ m: FolderMeasurement, _ kinds: [(String, Int64)], children: [ChildSummary] = []) -> FolderMeasurement {
+            var m = m
+            m.contents = FolderContents(children: children, fileTypes: kinds.map { FileTypeSummary(kind: $0.0, files: 2, bytes: $0.1) }, listedChildren: children.count, retainedLimit: 512, omittedEntries: 0)
+            return m
+        }
+        let sixtyDaysAgo = Date().addingTimeInterval(-60 * 86400)
+        var artifacts = item("/Users/x/.codex/worktrees/meleepad-x/meleepad/artifacts", .workspace, 5 * gib); artifacts.latestModifiedAt = sixtyDaysAgo
+        artifacts = withTypes(artifacts, [(".iso", 4 * gib), (".log", 1 << 20)], children: [ChildSummary(name: "melee.iso", directory: false, identity: "1", bytes: 4 * gib, modifiedAt: sixtyDaysAgo),
+                                                                                         ChildSummary(name: "run-1", directory: true, identity: "2", bytes: gib, modifiedAt: sixtyDaysAgo)])
+        let artifactsAdvice = advice(for: artifacts, policy: LocationPolicy(), devices: [:])
+        check(holdsGameFiles(artifacts) && artifactsAdvice.verdict == .check && artifactsAdvice.short == "Holds game files" && artifactsAdvice.reason.hasPrefix("Holds 2 disc images (.iso)"),
+              "a folder holding disc images says so, and is never safe or rebuildable")
+        let cacheWithIso = withTypes(item("/Users/x/.npm/_cacache", .packageCache, gib), [(".iso", gib)])
+        check(!holdsGameFiles(cacheWithIso) && !holdsGameFiles(withTypes(item("/Users/x/GitHub/a/build", .buildOutput, gib), [(".bin", gib), (".zip", gib)])),
+              "caches tools own, and ambiguous kinds such as .bin and .zip, don't count as game files")
+        let offeredGames = suggestions([artifacts], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
+        check(offeredGames.count == 1 && offeredGames[0].name == "run-1" && offeredGames[0].backup && offeredGames[0].why.hasPrefix("May hold game files")
+              && offeredGames[0].detail?.contains("holds game files") == true,
+              "Free Up Space never offers a folder holding game files or a game file itself; other items inside are flagged and never ticked for you")
+        // Just before copying, every item is walked for game files and ref-style folders at any depth.
+        let walk = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("game-walk-" + UUID().uuidString).path
+        func make(_ relative: String, file: Bool = false) {
+            let path = walk + "/" + relative
+            if file {
+                try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: path, contents: Data(repeating: 1, count: relative.hasSuffix(".gbc") ? 15_000 : 200 << 10))
+            } else { try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true) }
+        }
+        make("rom/deep/inside/Zelda.V64", file: true); make("ref-nested/a/b/ref/x.txt", file: true); make("pkg/node_modules/lib/references/r.js", file: true)
+        make("plain/a.bin", file: true); make("plain/.git/refs/heads/main", file: true); make("single/game.iso", file: true)
+        make("unity/Library/cache/a.gbc", file: true); make("unity/Library/cache/b.gbc", file: true)
+        check(gameDataInside(walk + "/rom") == .found("1 game ROM (.v64)") && gameDataInside(walk + "/ref-nested") == .found("a ref folder")
+              && gameDataInside(walk + "/single/game.iso") == .found("1 disc image (.iso)") && gameDataInside(walk + "/single") == .found("1 disc image (.iso)"),
+              "the check before copying finds ROMs, disc images and ref folders at any depth, in any letter case")
+        check(gameDataInside(walk + "/pkg") == .none && gameDataInside(walk + "/plain") == .none && gameDataInside(walk + "/missing") == .none && gameDataInside(walk + "/unity") == .none,
+              "package folders, .git's refs, ambiguous files and tiny files with ROM endings don't block a command")
+        check(!holdsGameFiles(withTypes(item("/Users/x/GitHub/daggerpad/Library", .workspace, gib), [(".gbc", 30_000)]))
+              && holdsGameFiles(withTypes(item("/Users/x/GitHub/a/work", .workspace, gib), [(".cue", 2_000), (".bin", 600 << 20)]))
+              && !holdsGameFiles(withTypes(item("/Users/x/GitHub/a/build", .workspace, gib), [(".cue", 2_000), (".bin", 70_000)]))
+              && !holdsGameFiles(withTypes(item("/Users/x/GitHub/a/build", .workspace, gib), [(".cue", 2_000)])),
+              "a folder of tiny .gbc files isn't game data; a .cue sheet is with disc-size tracks, and isn't on its own or beside a build's small .bin files")
+        check(gameDataInside(walk + "/plain", limit: 1) == .unchecked, "a folder too big to look through in time is reported as unchecked, so it's left out")
+        make("locked/inner/a.txt", file: true)
+        chmod(walk + "/locked/inner", 0)
+        let lockedCheck = gameDataInside(walk + "/locked"), lockedRoot = gameDataInside(walk + "/locked/inner")
+        chmod(walk + "/locked/inner", 0o755)
+        check(lockedCheck == .unreadable && lockedRoot == .unreadable && LeftOut.unreadable.rawValue == "Holds a folder that can't be read", "an item with a folder that can't be read is left out, and says why")
+        // A second look: only folders are flagged as possibly holding game files, and 32 KiB ROMs count.
+        make("mixed/run/a.txt", file: true); make("mixed/notes.txt", file: true)
+        var besideGames = item(walk + "/mixed", .workspace, 3 * gib); besideGames.latestModifiedAt = sixtyDaysAgo
+        besideGames = withTypes(besideGames, [(".iso", 2 * gib)], children: [ChildSummary(name: "run", directory: true, identity: "a", bytes: 600 << 20, modifiedAt: sixtyDaysAgo),
+                                                                ChildSummary(name: "notes.txt", directory: false, identity: "b", bytes: 300 << 20, modifiedAt: sixtyDaysAgo)])
+        let mixedOffered = suggestions([besideGames], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
+        let runWhy = mixedOffered.first { (x: Suggestion) in x.name == "run" }?.why ?? ""
+        let notesWhy = mixedOffered.first { (x: Suggestion) in x.name == "notes.txt" }?.why ?? "missing"
+        check(runWhy.hasPrefix("May hold game files") && !notesWhy.hasPrefix("May hold game files") && notesWhy != "missing",
+              "beside game files, a folder is flagged as possibly holding them and a plain file isn't")
+        check(countsAsGameFile(".gb", averageBytes: 32 << 10) && !countsAsGameFile(".gb", averageBytes: 20_000), "a 32 KiB Game Boy ROM counts; smaller files with ROM endings don't")
+        // A fourth look. Folders tools fill use ref-style names for their own things; game files in them still count.
+        make("proj/node_modules/pkg/references/r.js", file: true); make("cxx/arm64/_deps/freetype-src/docs/reference/index.html", file: true)
+        make("dotnet/obj/Release/net8.0/ref/App.dll", file: true); make("bundled/libs/freetype/docs/reference/index.html", file: true)
+        make("cmake/CMakeFiles/game.dir/Users/x/proj/ref/a.o", file: true); make("skill/.claude/skills/pdf/references/forms.md", file: true)
+        check(gameDataInside(walk + "/proj/node_modules") == .none && gameDataInside(walk + "/proj/node_modules/pkg") == .none && gameDataInside(walk + "/cxx") == .none
+              && gameDataInside(walk + "/dotnet") == .none && gameDataInside(walk + "/dotnet/obj") == .none && gameDataInside(walk + "/bundled") == .none
+              && gameDataInside(walk + "/cmake") == .none && gameDataInside(walk + "/skill") == .none,
+              "a ticked node_modules, fetched dependencies, .NET's obj/ref, CMakeFiles, a library's docs/reference and a skill's references aren't a project's ref folder")
+        make("emu/tests/roms/Zelda.z64", file: true); make("emu2/vendor/ref/keep.dat", file: true); make("emu3/docs/artifacts/ref/keep.dat", file: true)
+        make("dotnet8/packs/Microsoft.NETCore.App.Ref/8.0.31/ref/net8.0/System.dll", file: true); make("dotnet8/sdk/8.0.425/ref/a.dll", file: true)
+        check(gameDataInside(walk + "/dotnet8") == .none && gameDataInside(walk + "/dotnet8/sdk/8.0.425/ref") == .none,
+              ".NET's ref folders, each in a folder named for a version number, aren't a project's ref folder")
+        check(gameDataInside(walk + "/emu") == .found("1 game ROM (.z64)") && gameDataInside(walk + "/emu2") == .none && gameDataInside(walk + "/emu3") == .found("a ref folder"),
+              "a ROM inside a tests folder still counts, and so does a ref folder under docs that isn't the reference manual")
+        // A .cue sheet is the disc only with its tracks beside it; then the tracks are game files too.
+        make("flac/test/cuesheets/a.cue", file: true); make("flac/test/cuesheets/b.cue", file: true); make("flac/build/CMakeDetermineCompilerABI_C.bin", file: true)
+        make("ps1/disc/Game.cue", file: true); make("ps1/disc/Game (Track 1).bin", file: true); make("fw/firmware.bin", file: true)
+        check(gameDataInside(walk + "/flac") == .none && gameDataInside(walk + "/ps1") == .found("1 disc image (.cue)")
+              && gameDataInside(walk + "/ps1/disc/Game (Track 1).bin") == .found("1 disc image (.cue)") && gameDataInside(walk + "/ps1/disc/Game.cue") == .found("1 disc image (.cue)")
+              && gameDataInside(walk + "/fw/firmware.bin") == .none && gameDataInside(walk + "/flac/test/cuesheets/a.cue") == .none,
+              "a .cue sheet counts with a track beside it, the track counts too, and test sheets with no disc don't block a build folder")
+        var discFolder = item(walk + "/ps1/disc", .workspace, 2 * gib); discFolder.latestModifiedAt = sixtyDaysAgo
+        discFolder = withTypes(discFolder, [(".cue", 2_000), (".bin", 2 * gib)], children: [ChildSummary(name: "Game (Track 1).bin", directory: false, identity: "t", bytes: gib, modifiedAt: sixtyDaysAgo),
+                                                                                         ChildSummary(name: "notes.txt", directory: false, identity: "n", bytes: 300 << 20, modifiedAt: sixtyDaysAgo)])
+        let discOffered = suggestions([discFolder], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
+        check(discOffered.map(\.name) == ["notes.txt"], "beside a .cue sheet, a disc's track is never offered on its own")
+        // 0.30: game files that can be had again hold nothing back: copies of ones kept in a project's ref folder in ~/GitHub,
+        // and build output of a project whose ref folder stays. A project's own ref folder, and any other game file, still do.
+        // In the temporary folder: a fixture under ~/Documents/Codex would itself sit in a place projects live.
+        let keptHome = (realpath(NSTemporaryDirectory(), nil).map { path -> String in defer { free(path) }; return String(cString: path) } ?? "/private/tmp") + "/cc-kept-" + UUID().uuidString
+        func put(_ relative: String, _ byte: UInt8, size: Int = 64 << 10) {
+            let path = keptHome + "/" + relative
+            try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: path, contents: Data(repeating: byte, count: size))
+        }
+        put("GitHub/proj/ref/Game.z64", 7); put("GitHub/proj/build/macos/Game.z64", 9)
+        put(".codex/private/keptBackups/app1/GameData/Game.z64", 7); put(".codex/private/keptBackups/app1/notes.txt", 1)
+        put(".codex/private/keptBackups/app2/Other.z64", 8)
+        put(".codex/worktrees/proj-x/build/Game.z64", 9); put(".codex/worktrees/proj-x/ref/Game.z64", 7)
+        put("GitHub/loose/build/Game.z64", 9)
+        FileManager.default.createFile(atPath: keptHome + "/.codex/worktrees/proj-x/.git", contents: Data("gitdir: \(keptHome)/GitHub/proj/.git/worktrees/proj-x\n".utf8))
+        let kept = KeptGameFiles(home: keptHome); kept.refresh()
+        let keptBackups = keptHome + "/.codex/private/keptBackups", backupLook = lookForGames(keptBackups, kept: kept)
+        check(backupLook.check == .found("1 game ROM (.z64)") && backupLook.release.copies == 1 && backupLook.release.uncovered == [keptBackups + "/app2/Other.z64"]
+              && !backupLook.release.holds(keptBackups + "/app1") && backupLook.release.holds(keptBackups + "/app2"),
+              "in a backup, a game file identical to one in a project's ref folder holds nothing back; a different file of the same size still does")
+        check(gameDataInside(keptBackups + "/app1", kept: kept) == .none && gameDataInside(keptBackups + "/app1") == .found("a GameData folder"),
+              "an app's GameData folder in a backup is judged by its game files once ref folders are known")
+        let projBuild = lookForGames(keptHome + "/GitHub/proj/build", kept: kept)
+        check(projBuild.check == .none && projBuild.release.built == 1 && gameDataInside(keptHome + "/.codex/worktrees/proj-x/build", kept: kept) == .none,
+              "build output of a project whose ref folder stays can go, in the project and in its Codex worktrees")
+        check(gameDataInside(keptHome + "/.codex/worktrees/proj-x", kept: kept) == .found("a ref folder") && gameDataInside(keptHome + "/GitHub/proj", kept: kept) == .found("a ref folder")
+              && gameDataInside(keptHome + "/GitHub/proj/ref/Game.z64", kept: kept) != .none,
+              "a project's own ref folder, and a whole project or worktree holding one, are never moved")
+        check(gameDataInside(keptHome + "/GitHub/loose/build", kept: kept) == .found("1 game ROM (.z64)"), "build output of a project with no ref folder still holds its game files back")
+        var backupFolder = item(keptBackups, .backup, 2 * gib); backupFolder.latestModifiedAt = sixtyDaysAgo
+        backupFolder = withTypes(backupFolder, [(".z64", 1 << 20)], children: [ChildSummary(name: "app1", directory: true, identity: "1", bytes: gib, modifiedAt: sixtyDaysAgo),
+                                                                              ChildSummary(name: "app2", directory: true, identity: "2", bytes: gib, modifiedAt: sixtyDaysAgo)])
+        let beforeLook = suggestions([backupFolder], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20)
+        let afterLook = suggestions([backupFolder], advice: { advice(for: $0, policy: LocationPolicy(), devices: [:]) }, gone: [], quiet: 7 * 86400, minimum: 100 << 20, gameCopies: [keptBackups: backupLook.release])
+        let namesBefore = beforeLook.map { (s: Suggestion) in s.name }.sorted(), namesAfter = afterLook.map { (s: Suggestion) in s.name }
+        let flaggedBefore = beforeLook.allSatisfy { (s: Suggestion) in s.why.hasPrefix("May hold game files") }
+        check(namesBefore == ["app1", "app2"] && flaggedBefore && namesAfter == ["app1"] && afterLook[0].backup && afterLook[0].why.hasPrefix("Looks like a backup"),
+              "once a backup is looked through, an item holding only copies is offered as a backup you tick yourself, and one holding the only copy isn't listed")
+        let buildFolder = withTypes(item(keptHome + "/GitHub/proj/build", .workspace, gib), [(".z64", 1 << 20)])
+        check(advice(for: buildFolder, policy: LocationPolicy(), devices: [:]).short == "Holds game files" && advice(for: buildFolder, policy: LocationPolicy(), devices: [:], games: projBuild.release).short != "Holds game files"
+              && gameCopyNote(projBuild.release).contains("1 is build output made from its project's ref folder"),
+              "a build folder whose game files were made from a ref folder that stays is answered as build output, and its card says why")
+        check(projectName(of: keptHome + "/.codex/worktrees/proj-x/build/macos", home: keptHome) == "proj" && projectName(of: keptHome + "/GitHub/loose/build", home: keptHome) == "loose"
+              && projectName(of: keptBackups + "/app1", home: keptHome) == nil,
+              "By project puts a Codex worktree with the repository it came from")
+        put(".codex/visualizations/2026/11/29/task1/work/a.bin", 1); put(".codex/visualizations/2026/11/29/task2/index.html", 1)
+        put(".codex/release-work/run1/a.txt", 1); put(".codex/memories/m1/a.txt", 1)
+        check(codexTaskFolders(home: keptHome) == [keptHome + "/.codex/release-work/run1", keptHome + "/.codex/visualizations/2026/11/29/task1"]
+              && codexScratchArea(keptHome + "/.codex/visualizations/2026/11/29/task1") == "visualizations" && codexScratchArea(keptHome + "/.codex/visualizations/2026/11") == nil
+              && codexScratchArea(keptHome + "/.codex/release-work/run1") == "release-work" && codexScratchArea(keptHome + "/.codex/memories/m1") == nil,
+              "what Codex tasks left in ~/.codex is found, and Codex's own folders and plain visualization folders aren't")
+        let appCache = Classifier.profile(path: "/fixture/Library/Caches/Counterpart", home: "/fixture", readMetadata: false)
+        check(appCache.category == .packageCache && appCache.name == "Counterpart cache"
+              && Classifier.profile(path: "/fixture/Library/Caches/com.apple.Safari", home: "/fixture", readMetadata: false).category != .packageCache
+              && Classifier.profile(path: "/fixture/Library/Caches/pip", home: "/fixture", readMetadata: false).name == "pip download cache"
+              && Classifier.profile(path: "/fixture/.rustup/toolchains/stable-aarch64-apple-darwin", home: "/fixture", readMetadata: false).category == .packageCache
+              && Classifier.profile(path: "/fixture/Library/Application Support/Context Cleaner Development/Builds/ABC", home: "/fixture", readMetadata: false).category == .buildOutput
+              && !Coverage.entries.contains { ["Movies", "Music", "Pictures"].contains($0.relativePath) },
+              "app caches, Rust toolchains and Context Cleaner's own builds are rebuildable; Apple's caches and your media aren't covered")
+        // A scan lumps kinds past the first 63 together, but never a game file's.
+        try? FileManager.default.createDirectory(atPath: walk + "/many/src", withIntermediateDirectories: true)
+        for index in 0..<400 { FileManager.default.createFile(atPath: walk + "/many/src/file\(index).ext\(index)", contents: Data([1])) }
+        make("many/src/zz-last/Mario.Z64", file: true)
+        let manyKinds = TreeMeasure.measure(Classifier.profile(path: walk + "/many", home: "/fixture", readMetadata: false), preferences: Preferences(), cancellation: Cancellation(), activity: [], activityAvailable: false)
+        let manyTypes: [FileTypeSummary] = manyKinds.contents?.fileTypes ?? []
+        let lumped = manyTypes.contains { (t: FileTypeSummary) in t.kind == "Other extensions" }, romSeen = manyTypes.contains { (t: FileTypeSummary) in t.kind == ".z64" && t.files == 1 }
+        check(lumped && romSeen && gameFiles(manyKinds)?.hasPrefix("1 game ROM (.z64)") == true, "a ROM in a folder with more than 63 kinds of file is still seen by the scan")
+        check(!holdsGameFiles(withTypes(item("/Users/x/Library/Developer/Xcode/DerivedData/Game-abc", .buildOutput, gib), [(".iso", gib)])),
+              "Xcode's DerivedData isn't flagged at the scan, since the check before copying doesn't look through it either")
+        // A finished PadMint player check is a copy PadMint made, ref folder and all: it's Rebuildable, so the check before copying doesn't hold it back.
+        let temporaryFolder = item("/private/var/folders/x/T", .temporary, 30 * gib)
+        var ownPlayerCheck = withTypes(item("/private/var/folders/x/T/padmint-player-check.Own05", .temporary, 21 * gib), [(".iso", 2 * gib)])
+        ownPlayerCheck.latestModifiedAt = now.addingTimeInterval(-2 * 3600)
+        check(!looksThroughForGameFiles("/private/var/folders/x/T/padmint-player-check.Ab12Cd", folder: temporaryFolder)
+              && !looksThroughForGameFiles(ownPlayerCheck.profile.path, folder: ownPlayerCheck)
+              && !holdsGameFiles(ownPlayerCheck)
+              && suggestions([ownPlayerCheck], advice: checkAdvice, gone: [], quiet: 3600, now: now).map(\.name) == ["padmint-player-check.Own05"]
+              && looksThroughForGameFiles("/private/var/folders/x/T/roms-backup", folder: temporaryFolder)
+              && looksThroughForGameFiles("/Users/x/GitHub/a/padmint-player-check.Ab12Cd", folder: item("/Users/x/GitHub/a", .workspace, gib))
+              && !looksThroughForGameFiles("/Users/x/.npm/_cacache", folder: cacheWithIso) && looksThroughForGameFiles("/Users/x/anything", folder: nil),
+              "the check before copying looks through everything except what a tool owns and makes again: caches, and a finished PadMint player check in the temporary folder")
+        // Folders macOS keeps private need Full Disk Access; the scan result says that instead of "couldn't be read".
+        var privateItem = item("/fixture/private-cache", .installCache, nil, .inaccessible); privateItem.diagnostic = "Operation not permitted"
+        var privateTwo = privateItem; privateTwo.profile.path = "/fixture/private-cache-2"
+        check(scanOutcome(record("private", [cache, privateItem]), grew: 0) == "Scanned 1 folder · 1 needs Full Disk Access"
+              && record("private", [cache, privateItem]).resultSummary == "1 folder scanned · 1 needs Full Disk Access"
+              && scanOutcome(record("private", [cache, privateItem, privateTwo]), grew: 0) == "Scanned 1 folder · 2 need Full Disk Access"
+              && scanOutcome(record("private", [privateItem]), grew: 0) == "1 needs Full Disk Access",
+              "folders macOS keeps private are reported as needing Full Disk Access, not as unreadable")
+        // Updates: versions, GitHub's answer, checksums and the swap script.
+        check(parseVersion("v0.28.0") == [0, 28, 0] && parseVersion("0.28") == [0, 28, 0] && parseVersion("windows-v0.1.3") == nil && parseVersion("v1.x") == nil,
+              "release tags read as versions; a Windows tag doesn't")
+        check(isNewer([0, 28, 0], than: [0, 27, 9]) && !isNewer([0, 27, 0], than: [0, 27, 0]) && !isNewer([0, 26, 9], than: [0, 27, 0]) && isNewer([1, 0, 0], than: [0, 99, 99]),
+              "newer is compared number by number")
+        func releaseObject(_ tag: String, draft: Bool = false, assets: [String]) -> [String: Any] {
+            ["tag_name": tag, "draft": draft, "prerelease": false, "html_url": "https://github.com/c/r/releases/tag/" + tag,
+             "assets": assets.map { ["name": $0, "browser_download_url": "https://github.com/c/r/releases/download/" + tag + "/" + $0] }]
+        }
+        func releaseJSON(_ tag: String, draft: Bool = false, assets: [String]) -> Data {
+            try! JSONSerialization.data(withJSONObject: releaseObject(tag, draft: draft, assets: assets))
+        }
+        let release = parseRelease(releaseJSON("v0.28.0", assets: ["Context-Cleaner-0.28.0.dmg", "SHA256SUMS.txt", "Context-Cleaner-demo.mp4"]))
+        check(release?.versionText == "0.28.0" && release?.dmg.lastPathComponent == "Context-Cleaner-0.28.0.dmg" && release?.sums.lastPathComponent == "SHA256SUMS.txt",
+              "the latest release gives its version, its DMG and its checksum list")
+        check(parseRelease(releaseJSON("v0.28.0", draft: true, assets: ["Context-Cleaner-0.28.0.dmg"])) == nil && parseRelease(releaseJSON("v0.28.0", assets: ["Other.dmg"])) == nil
+              && parseRelease(releaseJSON("windows-v0.1.3", assets: ["Context-Cleaner-0.1.3-windows.zip"])) == nil && parseRelease(Data("{}".utf8)) == nil,
+              "drafts, releases without the Mac DMG, Windows releases and nonsense are never offered")
+        // GitHub's "latest" can be a Windows release, so the list is read and the newest Mac release picked from it.
+        let listed = try! JSONSerialization.data(withJSONObject: [releaseObject("windows-v0.1.5", assets: ["Context-Cleaner-0.1.5-windows.zip", "SHA256SUMS.txt"]),
+                                                                  releaseObject("v0.29.0", assets: ["Context-Cleaner-0.29.0.dmg"]),
+                                                                  releaseObject("v0.27.0", assets: ["Context-Cleaner-0.27.0.dmg", "SHA256SUMS.txt"]),
+                                                                  releaseObject("v0.28.0", assets: ["Context-Cleaner-0.28.0.dmg", "SHA256SUMS.txt"])])
+        check(parseRelease(listed)?.versionText == "0.28.0" && parseRelease(releaseJSON("v0.28.0", assets: ["Context-Cleaner-0.28.0.dmg"])) == nil,
+              "from a list of releases the newest Mac release with a checksum list is picked; one without a checksum list is never offered")
+        let sha = String(repeating: "a", count: 64)
+        check(checksum(in: "\(sha)  Context-Cleaner-0.28.0.dmg\n", for: "Context-Cleaner-0.28.0.dmg") == sha && checksum(in: "\(sha) *Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == sha
+              && checksum(in: "abc  Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil && checksum(in: "\(sha)  other.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil
+              && checksum(in: String(repeating: "/", count: 64) + "  Context-Cleaner-0.28.0.dmg", for: "Context-Cleaner-0.28.0.dmg") == nil,
+              "a checksum is read only for the file named, and only a full SHA-256")
+        let script = updateScript(pid: 99999, staged: "/tmp/it's new/Context Cleaner.app", target: "/Applications/Context Cleaner.app", build: "70", relaunch: true)
+        check(shellEcho("/bin/sh", "sh -n -c " + shellQuoted(script) + " && echo ok").hasPrefix("ok") && script.contains("new='/tmp/it'\\''s new/Context Cleaner.app'"),
+              "the swap script is valid shell, with paths quoted so an apostrophe can't break it")
+        // The swap replaces only the app that was running. Here another build sits at its place, so nothing changes.
+        func fakeApp(_ path: String, build: String) {
+            try? FileManager.default.createDirectory(atPath: path + "/Contents", withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: path + "/Contents/Info.plist", contents: Data("<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleVersion</key><string>\(build)</string></dict></plist>".utf8))
+        }
+        let swapRoot = walk + "/swap it's here"
+        fakeApp(swapRoot + "/Context Cleaner.app", build: "72"); fakeApp(swapRoot + "/staged/Context Cleaner.app", build: "71")
+        _ = shellEcho("/bin/sh", updateScript(pid: 99999, staged: swapRoot + "/staged/Context Cleaner.app", target: swapRoot + "/Context Cleaner.app", build: "70", relaunch: false))
+        let afterSwap = (try? FileManager.default.contentsOfDirectory(atPath: swapRoot))?.sorted() ?? []
+        check(afterSwap == ["Context Cleaner.app", "staged"] && (try? String(contentsOfFile: swapRoot + "/Context Cleaner.app/Contents/Info.plist", encoding: .utf8))?.contains("<string>72</string>") == true,
+              "the swap leaves a different build at the app's place alone, and leaves nothing beside it")
         print("SUCCESS: \(count) overview checks; only a temporary fixture is written.")
     }
 }

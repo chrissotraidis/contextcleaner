@@ -257,6 +257,14 @@ import Foundation
         check(expectedPaths.allSatisfy(found.contains), "worktrees and task folders are measured whole, with the build and work folders of the repository inside, nested or not")
         check(worktreeRepository(codexHome + "/.codex/worktrees/wrapped") == codexHome + "/.codex/worktrees/wrapped/app" && worktreeRepository(codexHome + "/.codex/worktrees/flat") == codexHome + "/.codex/worktrees/flat"
               && worktreeRepository(codexHome + "/.codex/tasks/task-a") == nil, "a worktree folder's repository is itself or the one repository it wraps")
+        // 0.30: app caches, Rust toolchains and what Codex tasks left in ~/.codex are found; Apple's caches and Codex's own folders aren't.
+        for folder in ["Library/Caches/Counterpart/models", "Library/Caches/com.apple.Safari/x", ".rustup/toolchains/stable-aarch64-apple-darwin/lib", ".codex/release-work/run1/x", ".codex/memories/m1/x"] {
+            try fm.createDirectory(atPath: codexHome + "/" + folder, withIntermediateDirectories: true)
+        }
+        let wider = Set(Inventory.discover(home: codexHome, preferences: Preferences()).profiles.map(\.path))
+        check(["Library/Caches/Counterpart", ".rustup/toolchains/stable-aarch64-apple-darwin", ".codex/release-work/run1"].map { codexHome + "/" + $0 }.allSatisfy(wider.contains)
+              && !wider.contains(codexHome + "/Library/Caches/com.apple.Safari") && !wider.contains(codexHome + "/.codex/memories/m1"),
+              "app caches, Rust toolchains and Codex task folders are scanned; Apple's caches and Codex's own folders aren't")
         // Real git: a worktree is clean only while nothing in it exists only there.
         let gitRoot = root.appendingPathComponent("git").path, mainRepo = gitRoot + "/main", wtree = gitRoot + "/wtree"
         try fm.createDirectory(atPath: mainRepo + "/ref", withIntermediateDirectories: true)

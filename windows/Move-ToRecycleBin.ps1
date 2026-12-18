@@ -52,16 +52,19 @@ $running = Get-CCRunning
 $moved = @(); $notMoved = @(); $gone = @(); $movedBytes = [long]0
 foreach ($entry in $items) {
     $path = [string]$entry.Path
-    $item = [pscustomobject]@{ Path = $path; Latest = (ConvertTo-CCUtc $entry.Latest) }
+    $item = [pscustomobject]@{ Path = $path; Latest = (ConvertTo-CCUtc $entry.Latest); Rule = $(if ($entry.PSObject.Properties['Rule']) { [string]$entry.Rule } else { $null }) }
     if (-not (Test-Path -LiteralPath $path)) { $gone += $path; Say ('Already gone: ' + $path); continue }
-    if ($entry.PSObject.Properties['Paths'] -and $entry.Paths) {
+    if ($entry.PSObject.Properties['Paths'] -or $item.Rule -eq 'temp-old') {
         # Old files inside a busy folder. The folder must still be allowed; each file must still be inside it, reached
-        # through no link, and untouched since Context Cleaner listed it. Only those files move; the folder stays.
+        # through no link, and untouched since Context Cleaner listed it. Only those files move; the folder stays, even
+        # when the list of files is empty: a busy folder is never moved whole.
         $why = if (Test-CCLink $path) { 'a link; left alone' } elseif (-not (Test-CCAllowed $path $settings)) { 'not allowed in a command' } else { $null }
         if ($why) { $notMoved += [pscustomobject]@{ Path = $path; Why = $why }; Say ('NOT moved: ' + $path + ' (' + $why + ')'); continue }
+        $listed = @(if ($entry.PSObject.Properties['Paths']) { $entry.Paths | Where-Object { $_ } | ForEach-Object { [string]$_ } })
+        if (-not $listed -or -not (ConvertTo-CCUtc $entry.Latest)) { $notMoved += [pscustomobject]@{ Path = $path; Why = 'no old files left to move' }; Say ('NOT moved: ' + $path + ' (no old files left to move)'); continue }
         $limit = (ConvertTo-CCUtc $entry.Latest).AddSeconds(2)
         $sizes = @{}
-        foreach ($f in @($entry.Paths | ForEach-Object { [string]$_ })) {
+        foreach ($f in $listed) {
             if (-not (Test-CCInside $f $path) -or [ContextCleaner.Disk]::ThroughLink($f)) { continue }
             $info = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
             if (-not $info -or $info.PSIsContainer -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }

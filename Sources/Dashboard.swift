@@ -467,7 +467,10 @@ struct StatusLine: View {
             link("\(overview.measuredBySize.count) folders", tint: .secondary) { model.showFolders(filter: .all) }
             if overview.pendingCount > 0 { dot; link("\(overview.pendingCount) not scanned yet", tint: .secondary) { model.showFolders(filter: .unscanned) } }
             if overview.growthCount > 0 { dot; link("\(overview.growthCount) growing", tint: .growing) { model.showFolders(filter: .growing) } }
-            if model.attentionCount > 0 { dot; link("\(model.attentionCount) couldn't be scanned", tint: .attention) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
+            // Folders macOS keeps private aren't errors: they need Full Disk Access, which the Couldn't Scan page explains.
+            let blocked = overview.blockedCount, broken = model.attentionCount - overview.blockedCount
+            if blocked > 0 { dot; link(needAccessText(blocked), tint: .caution) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
+            if broken > 0 { dot; link("\(broken) couldn't be scanned", tint: .attention) { model.categoryFilter = nil; model.search = ""; model.section = .needsAttention } }
             Spacer()
         }.font(.callout).lineLimit(1)
         if model.gitBlocked {
@@ -728,6 +731,16 @@ struct FreeUpSummary: View {
                     if !review.isEmpty { HStack(spacing: 5) { Circle().fill(Verdict.check.tint).frame(width: 8, height: 8); Text("Review first \(byteLabel(review.reduce(Int64(0)) { $0 + $1.bytes }))").monospacedDigit() } }
                     Text("\(list.count) \(list.count == 1 ? "item" : "items")").foregroundStyle(.secondary)
                 }.font(.callout)
+                // What a shorter time adds, as in Free Up Space: on a filling disk, a month can hide most of it.
+                let shorter = model.shorterWindows(atLeastGiB: 0)
+                if !shorter.isEmpty {
+                    HStack(spacing: 10) {
+                        ForEach(shorter, id: \.hours) { w in
+                            Button("Untouched for \(w.hours == 24 ? "1 day" : "1 week") adds \(byteLabel(w.bytes))") { model.showFreeUp(quietHours: w.hours) }
+                                .buttonStyle(.link).help("Opens Free Up Space listing what has sat untouched for \(quietPhrase(w.hours)) or longer")
+                        }
+                    }.font(.caption).monospacedDigit()
+                }
             }
             Spacer()
             Button { model.showFreeUp() } label: { Label("Free Up Space", systemImage: "arrow.right") }.buttonStyle(.borderedProminent)
@@ -757,14 +770,15 @@ struct StartPanel: View {
     /// The row ticked or unticked last, for Shift-click ranges.
     @State private var anchor: String?
     var body: some View {
-        let order = FreeUpOrder(rawValue: orderName) ?? .size, byKind = order == .kind
+        let order = FreeUpOrder(rawValue: orderName) ?? .size, grouped = order == .kind || order == .project
         let everything = model.suggestionList
         let list = atLeast > 0 ? everything.filter { $0.bytes >= Int64(atLeast) << 30 } : everything
         let free = list.filter(\.losesNothing), review = list.filter { !$0.losesNothing }
         // A filter that's emptied, by a scan or a cleanup, falls back to everything.
         let active: Bool? = filter == true && free.isEmpty || filter == false && review.isEmpty ? nil : filter
         let filtered = active.map { $0 ? free : review } ?? list
-        let groups = byKind ? kindGroups(filtered) : [KindGroup(kind: "", items: ordered(filtered, order))]
+        let groups = order == .kind ? kindGroups(filtered) : order == .project ? projectGroups(filtered) : [KindGroup(kind: "", items: ordered(filtered, order))]
+        let worktreeNotes = order == .project ? worktreeCounts() : [:]
         let shown = groups.flatMap(\.items)
         let chosen = list.filter { model.selectedSuggestions.contains($0.path) }
         let chosenBytes = chosen.reduce(Int64(0)) { $0 + $1.bytes }
@@ -797,9 +811,9 @@ struct StartPanel: View {
                 Spacer(minLength: 12)
                 Text("Sort").font(.callout).foregroundStyle(.secondary).fixedSize()
                 Picker("Sort", selection: $orderName) {
-                    Text("Biggest").tag(FreeUpOrder.size.rawValue); Text("Oldest").tag(FreeUpOrder.age.rawValue); Text("By kind").tag(FreeUpOrder.kind.rawValue)
+                    Text("Biggest").tag(FreeUpOrder.size.rawValue); Text("Oldest").tag(FreeUpOrder.age.rawValue); Text("By kind").tag(FreeUpOrder.kind.rawValue); Text("By project").tag(FreeUpOrder.project.rawValue)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                    .help("Biggest first, untouched longest first, or grouped by kind (build output, Codex scratch…), each group with its own tick box")
+                    .help("Biggest first, untouched longest first, or grouped by kind (build output, Codex scratch…) or by project (a worktree goes with its repository), each group with its own tick box")
             }
             // Filters by what removing costs, each with its count and size; an empty one isn't shown.
             HStack(spacing: 6) {
@@ -809,8 +823,27 @@ struct StartPanel: View {
                 Spacer(minLength: 0)
             }
             Text(explanation(active)).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            // What a shorter time adds, mostly builds from projects you used this month: one click to see it.
+            let shorter = model.shorterWindows(atLeastGiB: atLeast)
+            if !shorter.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.down.forward.circle").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                    ForEach(shorter, id: \.hours) { w in
+                        Button {
+                            model.quietHours = w.hours
+                        } label: {
+                            Text("Untouched for \(w.hours == 24 ? "1 day" : "1 week") adds \(byteLabel(w.bytes))" + (w.lossless >= 1 << 30 ? ", \(byteLabel(w.lossless)) of it nothing lost" : ""))
+                        }.buttonStyle(.link).help("Lists what has sat untouched for \(quietPhrase(w.hours)) or longer")
+                    }
+                    Spacer(minLength: 0)
+                }.font(.caption).monospacedDigit()
+            }
             if !model.projectsRead {
                 Label("Still asking git about your projects. Folders only on this Mac (Not in git) join the list when it's done.", systemImage: "hourglass")
+                    .font(.caption).foregroundStyle(Color.caution)
+            }
+            if model.checkingGameCopies {
+                Label("Looking for copies of game files in your projects' ref folders. Folders holding only copies join the list when it's done.", systemImage: "hourglass")
                     .font(.caption).foregroundStyle(Color.caution)
             }
             // Select, total, copy: above the list, always in reach.
@@ -820,9 +853,9 @@ struct StartPanel: View {
                 })) {
                     Text(selectable.isEmpty ? "Nothing to select" : "Select all \(selectable.count) shown").font(.callout)
                 }.toggleStyle(.checkbox).disabled(selectable.isEmpty)
-                    .help("Ticks every row shown except backups, which you tick yourself.")
+                    .help("Ticks every row shown except backups and items that may hold game files, which you tick yourself.")
                 if shown.contains(where: \.backup) {
-                    Text("skips \(shown.filter(\.backup).count) \(shown.filter(\.backup).count == 1 ? "backup" : "backups")").font(.caption).foregroundStyle(.secondary)
+                    Text("skips \(shown.filter(\.backup).count) you tick yourself").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 6)
                 if !chosen.isEmpty {
@@ -835,11 +868,11 @@ struct StartPanel: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(groups) { group in
-                        if byKind { groupHeader(group.kind, group.items) }
+                        if grouped { groupHeader(group.kind, group.items, note: worktreeNotes[group.kind]) }
                         ForEach(group.items) { row($0, in: shown) }
                     }
                 }.padding(.trailing, 6)
-            }.frame(maxHeight: shown.isEmpty ? 76 : min(listHeight, CGFloat(shown.count) * 42 + CGFloat(byKind ? groups.count * 34 : 0) + 8))
+            }.frame(maxHeight: shown.isEmpty ? 76 : listHeight)
                 .overlay {
                     if shown.isEmpty && !everything.isEmpty {
                         if list.isEmpty {
@@ -868,7 +901,23 @@ struct StartPanel: View {
         Dictionary(grouping: items, by: \.kind).map { KindGroup(kind: $0.key, items: $0.value) }
             .sorted { $0.items.reduce(Int64(0)) { $0 + $1.bytes } > $1.items.reduce(Int64(0)) { $0 + $1.bytes } }
     }
-    private func groupHeader(_ kind: String, _ items: [Suggestion]) -> some View {
+    /// Groups by project, biggest first, with what belongs to no project last.
+    private func projectGroups(_ items: [Suggestion]) -> [KindGroup] {
+        let none = "Not in a project"
+        return Dictionary(grouping: items) { projectName(of: $0.path) ?? none }.map { KindGroup(kind: $0.key, items: $0.value) }
+            .sorted { a, b in
+                if (a.kind == none) != (b.kind == none) { return b.kind == none }
+                return a.items.reduce(Int64(0)) { $0 + $1.bytes } > b.items.reduce(Int64(0)) { $0 + $1.bytes }
+            }
+    }
+    /// For each project, how many Codex worktrees it has and when the newest was last used: "46 worktrees, newest used yesterday".
+    private func worktreeCounts() -> [String: String] {
+        let trees = model.latest.filter { isWorktreeFolder($0.profile.path) && !model.gone.contains($0.profile.path) }
+        return Dictionary(grouping: trees) { projectName(of: $0.profile.path) ?? "" }.mapValues { trees in
+            "\(trees.count) \(trees.count == 1 ? "worktree" : "worktrees")" + (trees.compactMap(\.latestModifiedAt).max().map { ", newest used " + ageText($0) } ?? "")
+        }
+    }
+    private func groupHeader(_ kind: String, _ items: [Suggestion], note: String? = nil) -> some View {
         let selectable = items.filter { !$0.backup }
         let ticked = !selectable.isEmpty && selectable.allSatisfy { model.selectedSuggestions.contains($0.path) }
         let some = items.contains { model.selectedSuggestions.contains($0.path) }
@@ -877,8 +926,9 @@ struct StartPanel: View {
             Toggle(kind, isOn: Binding(get: { ticked }, set: { on in
                 if on { model.selectedSuggestions.formUnion(selectable.map(\.path)) } else { model.selectedSuggestions.subtract(items.map(\.path)) }
             })).toggleStyle(.checkbox).labelsHidden().disabled(selectable.isEmpty)
-                .help(selectable.isEmpty ? "Backups are ticked one at a time" : "Ticks every \(kind.lowercased()) item here" + (selectable.count < items.count ? " except backups" : ""))
+                .help(selectable.isEmpty ? "Backups and items that may hold game files are ticked one at a time" : "Ticks every \(kind.lowercased()) item here" + (selectable.count < items.count ? " except backups and items that may hold game files" : ""))
             Text(kind).font(.callout.weight(.semibold)) + Text(some && !ticked ? "  some ticked" : "").font(.caption).foregroundColor(.secondary)
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
             Text(review == 0 ? "nothing lost" : review == items.count ? "review first" : "\(review) to review first").font(.caption)
                 .foregroundStyle(review == 0 ? Verdict.safe.tint : Verdict.check.tint)
             Spacer(minLength: 8)
@@ -925,10 +975,15 @@ private struct SuggestionRow: View {
     let suggestion: Suggestion
     let ticked: Bool
     let toggle: (Bool) -> Void
+    @State private var open = false
     var body: some View {
         let s = suggestion
+        VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 10) {
             Toggle(s.name, isOn: Binding(get: { ticked }, set: toggle)).toggleStyle(.checkbox).labelsHidden()
+            Button { withAnimation(.snappy(duration: 0.15)) { open.toggle() }; if open { model.peek(s.path) } } label: {
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 12, height: 30).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(open ? "Hide details" : "Why it's listed, what comes back, and what's inside").accessibilityLabel(open ? "Hide details" : "Show details")
             RoundedRectangle(cornerRadius: 2).fill(s.cost.tint).frame(width: 4, height: 30).accessibilityHidden(true)
             Button { model.open(s.owner ?? s.path) } label: {
                 HStack(spacing: 10) {
@@ -944,9 +999,41 @@ private struct SuggestionRow: View {
                     Spacer(minLength: 8)
                     Text(byteLabel(s.bytes)).font(.callout).monospacedDigit()
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help(abbreviatedPath(s.path))
+            }.buttonStyle(.plain).help(abbreviatedPath(s.path) + (s.detail.map { "\n" + $0 } ?? ""))
         }.padding(.vertical, 2).frame(height: 40)
+        if open { details(s).padding(.leading, 62).padding(.bottom, 8) }
+        }
             .contextMenu { LocationActions(model: model, path: s.owner ?? s.path) }
+    }
+    /// Why it's listed and what's inside, read when the row opens.
+    @ViewBuilder private func details(_ s: Suggestion) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let detail = s.detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            if let peek = model.peeks[s.path] {
+                if let games = peek.games {
+                    Label("Holds \(games). A Trash command leaves it out.", systemImage: "gamecontroller").font(.caption.weight(.semibold)).foregroundStyle(Color.caution)
+                }
+                if peek.state == .limited { Text("Too big to look through quickly. Show it in Finder to see what's inside.").font(.caption).foregroundStyle(.secondary) }
+                else if peek.state == .missing { Text("It's no longer there.").font(.caption).foregroundStyle(.secondary) }
+                else if peek.state != .measured { Text("Couldn't look inside it just now.").font(.caption).foregroundStyle(.secondary) }
+                ForEach(peek.children.prefix(5), id: \.name) { child in
+                    HStack(spacing: 6) {
+                        Image(systemName: child.directory ? "folder" : "doc").font(.caption).foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
+                        Text(child.name).font(.caption).lineLimit(1).truncationMode(.middle)
+                        Text(child.modifiedAt.map { "changed " + ageText($0) } ?? "").font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Text(byteLabel(child.bytes)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+                if peek.children.count > 5 { Text("and more inside").font(.caption).foregroundStyle(.secondary) }
+                if !peek.kinds.isEmpty {
+                    Text("Mostly " + peek.kinds.prefix(3).map { "\($0.kind) \(byteLabel($0.bytes))" }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            } else if model.peeking.contains(s.path) {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Looking inside…").font(.caption).foregroundStyle(.secondary) }
+            }
+            Button("Show in Finder", systemImage: "folder") { revealInFinder([s.path]) }.controlSize(.small)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 extension View {

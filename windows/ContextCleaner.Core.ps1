@@ -2,7 +2,7 @@
 # Reads sizes and dates only. Nothing here deletes, moves or changes a file.
 # Runs on Windows PowerShell 5.1, which every Windows 10 and 11 has, and on PowerShell 7.
 
-$script:CCVersion = '0.1.4'
+$script:CCVersion = '0.1.6'
 $script:CCHome = [Environment]::GetFolderPath('UserProfile')
 $script:CCLocal = [Environment]::GetFolderPath('LocalApplicationData')
 $script:CCRoaming = [Environment]::GetFolderPath('ApplicationData')
@@ -25,7 +25,7 @@ $script:Coverage = [ordered]@{
     claude    = @('Claude', 'Claude and Claude Code data and history')
     models    = @('AI models', 'Hugging Face, Ollama and LM Studio downloads')
     projects  = @('Project build folders', 'Build output and worktrees in folders that hold git repositories')
-    caches    = @('Package caches', 'npm, pnpm, Yarn, Bun, pip, uv, NuGet, Gradle, Cargo, Go, ccache, Playwright, Electron')
+    caches    = @('Package caches', 'npm, pnpm, Yarn, Bun, pip, uv, NuGet, Gradle, Cargo, Rust toolchains, Go, ccache, Playwright, Electron')
     android   = @('Android SDK', 'Emulator system images, NDKs and virtual devices')
     temp      = @('Temporary files', 'Big items in your Temp folder')
     gpu       = @('Shader caches', 'DirectX, NVIDIA and AMD shader caches')
@@ -51,6 +51,8 @@ namespace ContextCleaner {
         public string Path; public bool Exists; public bool Link;
         public long Bytes; public long SharedBytes; public long Files; public long CloudOnly; public long Unreadable;
         public DateTime? Latest;
+        // Disc images and ROMs (32 KiB or more each; a .cue sheet always), and ref-style folders, seen inside. As on the Mac.
+        public long GameFiles; public long RefFolders; public string GameKind;
     }
 
     // Sizes and dates only. Written for .NET Framework 4.8 (Windows PowerShell 5.1) and .NET 8+ (PowerShell 7).
@@ -113,6 +115,199 @@ namespace ContextCleaner {
             finally { CloseHandle(handle); }
         }
 
+        // Disc images, cartridge ROMs and the data files of games that ship them: what you supply to build a port.
+        // Ambiguous kinds such as .bin, .zip or .pak aren't here. The smallest real cartridge ROM is 32 KiB; a .cue sheet is small text.
+        static readonly HashSet<string> GameKinds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            ".iso", ".rvz", ".wbfs", ".gcm", ".gcz", ".ciso", ".cso", ".chd", ".cue", ".xci", ".nsp", ".wux", ".wud",
+            ".z64", ".n64", ".v64", ".sfc", ".smc", ".gba", ".nds", ".3ds", ".cia", ".nes", ".gb", ".gbc", ".gen", ".sms",
+            ".pce", ".32x", ".ws", ".wsc", ".ngp", ".pbp", ".mpq", ".wad", ".grp" };
+        static readonly HashSet<string> OriginalsNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "ref", "refs", "reference", "references", "original", "originals", "roms", "isos", "gamedata", "game-data" };
+        public static string GameKindOf(string name) {
+            int dot = name.LastIndexOf('.');
+            if (dot <= 0) return null;
+            string kind = name.Substring(dot).ToLowerInvariant();
+            return GameKinds.Contains(kind) ? kind : null;
+        }
+        // A .cue sheet is small text: it counts with a disc's track beside it (CountGame), never by this test alone.
+        public static bool IsGameFile(string name, long size) {
+            string kind = GameKindOf(name);
+            return kind != null && kind != ".cue" && size >= 32 * 1024;
+        }
+        public static bool IsTrack(string name) { return name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".img", StringComparison.OrdinalIgnoreCase); }
+        // One file in a folder: true for a game file; a .cue sheet and a disc's track (.bin or .img, 32 KiB or more) are
+        // counted for the folder instead, and the sheets count once the folder is read if a track sat beside them.
+        // On their own, tracks are ambiguous and sheets come as test files with audio libraries.
+        static bool CountGame(string name, long size, ref long cues, ref long tracks) {
+            if (name.EndsWith(".cue", StringComparison.OrdinalIgnoreCase)) { cues++; return false; }
+            if (IsTrack(name)) { if (size >= 32 * 1024) tracks++; return false; }
+            return IsGameFile(name, size);
+        }
+        // A file on its own: a .cue sheet with a track beside it, or a track with a .cue sheet beside it.
+        static bool DiscPair(string path) {
+            string leaf = System.IO.Path.GetFileName(path);
+            bool cue = leaf.EndsWith(".cue", StringComparison.OrdinalIgnoreCase);
+            if (!cue && !IsTrack(leaf)) return false;
+            try {
+                foreach (string other in System.IO.Directory.EnumerateFiles(System.IO.Path.GetDirectoryName(path))) {
+                    if (cue ? IsTrack(other) : other.EndsWith(".cue", StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            } catch { }
+            return false;
+        }
+        public static bool IsOriginalsName(string name) { return OriginalsNames.Contains(name); }
+        // Folders tools fill with other people's code: packages, fetched and vendored dependencies, build machinery,
+        // tests and agent skills, and git's own folder. They use ref-style names for their own things (.NET's
+        // obj\...\ref, CMakeFiles, a test suite's reference output), so inside them a folder's name says nothing.
+        // Game files inside them still count. As on the Mac.
+        static readonly HashSet<string> PackageNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            ".git", "node_modules", "site-packages", "_deps", "deps", "CMakeFiles", "third_party", "third-party", "thirdparty", "3rdparty",
+            "vendor", "external", "externals", "extern", "contrib", "test", "tests", "obj", "pods", "skills" };
+        // full is the path of a folder with a ref-style name: true when it sits in or under a package folder, or is
+        // docs\reference, the reference manual that ships with a library. Your home folder's own name isn't part of
+        // that, whatever your account is called.
+        static readonly string HomePrefix = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\') + "\\";
+        public static bool InPackages(string full) {
+            if (HomePrefix.Length > 1 && full.StartsWith(HomePrefix, StringComparison.OrdinalIgnoreCase)) full = full.Substring(HomePrefix.Length);
+            string[] parts = full.Split('\\');
+            for (int i = 0; i < parts.Length - 1; i++) { if (PackageNames.Contains(parts[i])) return true; }
+            if (parts.Length < 2) return false;
+            string leaf = parts[parts.Length - 1], parent = parts[parts.Length - 2];
+            return (leaf.Equals("reference", StringComparison.OrdinalIgnoreCase) || leaf.Equals("references", StringComparison.OrdinalIgnoreCase))
+                && (parent.Equals("docs", StringComparison.OrdinalIgnoreCase) || parent.Equals("doc", StringComparison.OrdinalIgnoreCase))
+                || IsVersionName(parent);
+        }
+        // A folder named for a version number, such as .NET's packs\Microsoft.NETCore.App.Ref\8.0.31\ref: a project keeps its
+        // own ref folder beside its source, never in one. As on the Mac.
+        static bool IsVersionName(string name) {
+            if (name.IndexOf('.') < 0) return false;
+            foreach (string part in name.Split('.')) {
+                if (part.Length == 0) return false;
+                foreach (char c in part) { if (!char.IsDigit(c)) return false; }
+            }
+            return true;
+        }
+
+        // Looks through a folder, at any depth, for game files or a ref-style folder, just before something is moved.
+        // Returns null when there are none, "unchecked" when it was too big to look through in time, "unreadable" when a
+        // folder in it couldn't be read, or what it found.
+        // Links, junctions and .git aren't followed; in or under a package folder, ref-style names don't count. A .cue
+        // sheet counts with a track beside it. A folder inside that can't be read leaves it unchecked.
+        public static string FindGameData(string path, long maxEntries, int milliseconds) {
+            uint rootAttributes = GetFileAttributesW(Long(path));
+            if (rootAttributes == 0xFFFFFFFF) return null;
+            string leaf = System.IO.Path.GetFileName(path.TrimEnd('\\'));
+            if ((rootAttributes & Directory) == 0) {
+                string own = GameKindOf(leaf);
+                if (own == null || own == ".cue") return DiscPair(path) ? "a game file (.cue)" : null;
+                return "a game file (" + own + ")";
+            }
+            if ((rootAttributes & Reparse) != 0) return null;
+            if (IsOriginalsName(leaf) && !InPackages(path.TrimEnd('\\'))) return "a " + leaf + " folder";
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var stack = new Stack<string>(); stack.Push(path.TrimEnd('\\'));
+            long entries = 0, games = 0; string kind = null;
+            while (stack.Count > 0) {
+                string dir = stack.Pop();
+                FindData data;
+                IntPtr handle = FindFirstFileExW(Long(dir) + @"\*", 1, out data, 0, IntPtr.Zero, 2);
+                // Gone meanwhile is nothing to check; still there but unreadable means what's in it can't be promised.
+                if (handle == Invalid) { if (GetFileAttributesW(Long(dir)) == 0xFFFFFFFF) continue; return games > 0 ? games + " game files (" + kind + ")" : "unreadable"; }
+                long cues = 0, tracks = 0;
+                try {
+                    do {
+                        string name = data.Name;
+                        if (name == "." || name == "..") continue;
+                        if (++entries > maxEntries || watch.ElapsedMilliseconds > milliseconds) return games > 0 ? games + " game files (" + kind + ")" : "unchecked";
+                        string full = dir + "\\" + name;
+                        uint a = data.Attributes;
+                        if ((a & Directory) != 0) {
+                            if ((a & Reparse) != 0 || name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (IsOriginalsName(name) && !InPackages(full)) return "a " + name + " folder";
+                            stack.Push(full);
+                        } else if ((a & CloudOnly) == 0 && CountGame(name, ((long)data.SizeHigh << 32) | data.SizeLow, ref cues, ref tracks)) {
+                            games++; if (kind == null) kind = GameKindOf(name);
+                        }
+                    } while (FindNextFileW(handle, out data));
+                } finally { FindClose(handle); }
+                if (cues > 0 && tracks > 0) { games += cues; if (kind == null) kind = ".cue"; }
+            }
+            return games > 0 ? games + (games == 1 ? " game file (" : " game files (") + kind + ")" : null;
+        }
+
+        sealed class FoundGame { public string Path; public long Size; public bool InBuild; public string Kind; }
+        // As FindGameData, but a game file that can be had again doesn't count: one in build output of a project whose ref
+        // folder stays, or one that a ref folder under a project root holds a byte-for-byte copy of, outside what is being
+        // moved. A project's own ref folder always counts, except inside build output, where it's a build's copy. A ref-style
+        // folder anywhere else, such as an app's GameData in a backup, is judged by its game files. As on the Mac.
+        public static string FindGameData(string path, long maxEntries, int milliseconds, KeptGames kept) {
+            if (kept == null) return FindGameData(path, maxEntries, milliseconds);
+            path = path.TrimEnd('\\');
+            uint rootAttributes = GetFileAttributesW(Long(path));
+            if (rootAttributes == 0xFFFFFFFF) return null;
+            string leaf = System.IO.Path.GetFileName(path);
+            string project = kept.ProjectOf(path);
+            bool builds = kept.RefsFor(path).Count > 0;
+            bool rootInBuild = project != null && KeptGames.InBuild(path, project);
+            bool file = (rootAttributes & Directory) == 0;
+            var files = new List<FoundGame>();
+            string stopped = null;
+            if (file) {
+                string own = GameKindOf(leaf);
+                if (own == null || own == ".cue") { if (!DiscPair(path)) return null; own = ".cue"; }
+                long size = -1; try { size = new System.IO.FileInfo(path).Length; } catch { }
+                files.Add(new FoundGame { Path = path, Size = size, InBuild = rootInBuild, Kind = own });
+            } else {
+                if ((rootAttributes & Reparse) != 0) return null;
+                if (IsOriginalsName(leaf) && !InPackages(path) && !(rootInBuild && builds) && kept.IsProjectRef(path)) return "a " + leaf + " folder";
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var stack = new Stack<KeyValuePair<string, bool>>(); stack.Push(new KeyValuePair<string, bool>(path, rootInBuild));
+                long entries = 0;
+                while (stack.Count > 0 && stopped == null) {
+                    var top = stack.Pop(); string dir = top.Key; bool inBuild = top.Value;
+                    FindData data;
+                    IntPtr handle = FindFirstFileExW(Long(dir) + @"\*", 1, out data, 0, IntPtr.Zero, 2);
+                    // Gone meanwhile is nothing to check; still there but unreadable means what's in it can't be promised.
+                    if (handle == Invalid) { if (GetFileAttributesW(Long(dir)) == 0xFFFFFFFF) continue; stopped = "unreadable"; break; }
+                    var cues = new List<FoundGame>(); var tracks = new List<FoundGame>();
+                    try {
+                        do {
+                            string name = data.Name;
+                            if (name == "." || name == "..") continue;
+                            if (++entries > maxEntries || watch.ElapsedMilliseconds > milliseconds) { stopped = "unchecked"; break; }
+                            string full = dir + "\\" + name;
+                            uint a = data.Attributes;
+                            if ((a & Directory) != 0) {
+                                if ((a & Reparse) != 0 || name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
+                                bool childInBuild = inBuild || (project != null && KeptGames.IsBuildName(name));
+                                if (IsOriginalsName(name) && !InPackages(full) && !(childInBuild && builds) && kept.IsProjectRef(full)) return "a " + name + " folder";
+                                stack.Push(new KeyValuePair<string, bool>(full, childInBuild));
+                            } else if ((a & CloudOnly) == 0) {
+                                long size = ((long)data.SizeHigh << 32) | data.SizeLow;
+                                var found = new FoundGame { Path = full, Size = size, InBuild = inBuild, Kind = GameKindOf(name) };
+                                if (name.EndsWith(".cue", StringComparison.OrdinalIgnoreCase)) cues.Add(found);
+                                else if (IsTrack(name)) { if (size >= 32 * 1024) tracks.Add(found); }
+                                else if (IsGameFile(name, size)) files.Add(found);
+                            }
+                        } while (FindNextFileW(handle, out data));
+                    } finally { FindClose(handle); }
+                    if (cues.Count > 0 && tracks.Count > 0) { files.AddRange(cues); files.AddRange(tracks); }
+                }
+            }
+            // What can be had again doesn't count; a disc's tracks count with its .cue sheet, not on their own.
+            long held = 0; bool any = false; string kind = null;
+            foreach (var f in files) {
+                if (f.InBuild && builds) continue;
+                if (kept.IsKeptCopy(f.Path, f.Size, path)) continue;
+                any = true;
+                if (!IsTrack(System.IO.Path.GetFileName(f.Path))) { held++; if (kind == null) kind = f.Kind; }
+            }
+            if (!any) return stopped;
+            if (held == 0) { held = 1; kind = ".cue"; }
+            if (file) return "a game file (" + kind + ")";
+            return held + (held == 1 ? " game file (" : " game files (") + kind + ")";
+        }
+
         public static Measurement Measure(string path, ISet<string> skip) {
             var m = new Measurement { Path = path };
             uint rootAttributes = GetFileAttributesW(Long(path));
@@ -127,6 +322,9 @@ namespace ContextCleaner {
                 long size = OnDisk(path, single.Attributes, ((long)single.SizeHigh << 32) | single.SizeLow);
                 if (size >= LinkCheckMinimum && Links(path) > 1) m.SharedBytes = size; else m.Bytes = size;
                 m.Files = 1;
+                // A disc image or ROM on its own, such as one in Downloads, counts like one inside a folder.
+                if (IsGameFile(System.IO.Path.GetFileName(path), ((long)single.SizeHigh << 32) | single.SizeLow)) { m.GameFiles = 1; m.GameKind = GameKindOf(System.IO.Path.GetFileName(path)); }
+                else if (DiscPair(path)) { m.GameFiles = 1; m.GameKind = ".cue"; }
                 m.Latest = new DateTime(Math.Max(Ticks(single.WrittenLow, single.WrittenHigh), Ticks(single.CreatedLow, single.CreatedHigh)), DateTimeKind.Utc);
                 return m;
             }
@@ -142,6 +340,7 @@ namespace ContextCleaner {
                 // FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH
                 IntPtr handle = FindFirstFileExW(Long(dir) + @"\*", 1, out data, 0, IntPtr.Zero, 2);
                 if (handle == Invalid) { m.Unreadable++; continue; }
+                long cues = 0, tracks = 0;
                 try {
                     do {
                         string name = data.Name;
@@ -153,6 +352,7 @@ namespace ContextCleaner {
                             if ((a & Reparse) != 0) continue;
                             if (skip != null && skip.Contains(full)) continue;
                             if (changed > latest) latest = changed;
+                            if (IsOriginalsName(name) && !InPackages(full)) m.RefFolders++;
                             stack.Push(full);
                         } else {
                             if (skip != null && skip.Contains(full)) continue;
@@ -161,11 +361,13 @@ namespace ContextCleaner {
                             long size = OnDisk(full, a, ((long)data.SizeHigh << 32) | data.SizeLow);
                             if (size >= LinkCheckMinimum && Links(full) > 1) m.SharedBytes += size; else m.Bytes += size;
                             m.Files++;
+                            if (CountGame(name, ((long)data.SizeHigh << 32) | data.SizeLow, ref cues, ref tracks)) { m.GameFiles++; if (m.GameKind == null) m.GameKind = GameKindOf(name); }
                             if (changed > latest) latest = changed;
                             Interlocked.Increment(ref FilesRead);
                         }
                     } while (FindNextFileW(handle, out data));
                 } finally { FindClose(handle); }
+                if (cues > 0 && tracks > 0) { m.GameFiles += cues; if (m.GameKind == null) m.GameKind = ".cue"; }
             }
             if (latest > 0) m.Latest = new DateTime(latest, DateTimeKind.Utc);
             return m;
@@ -215,7 +417,7 @@ namespace ContextCleaner {
             FindData data;
             IntPtr handle = FindFirstFileExW(Long(dir) + @"\*", 1, out data, 0, IntPtr.Zero, 2);
             if (handle == Invalid) { Interlocked.Increment(ref m.Unreadable); return; }
-            long bytes = 0, shared = 0, files = 0, cloud = 0, newest = 0;
+            long bytes = 0, shared = 0, files = 0, cloud = 0, newest = 0, games = 0, refs = 0, cues = 0, tracks = 0; string kind = null;
             try {
                 do {
                     string name = data.Name;
@@ -227,6 +429,7 @@ namespace ContextCleaner {
                         if ((a & Reparse) != 0) continue;
                         if (skip != null && skip.Contains(full)) continue;
                         if (changed > newest) newest = changed;
+                        if (IsOriginalsName(name) && !InPackages(full)) refs++;
                         Interlocked.Increment(ref pending);
                         work.Push(new KeyValuePair<int, string>(place, full));
                     } else {
@@ -236,14 +439,18 @@ namespace ContextCleaner {
                         long size = OnDisk(full, a, ((long)data.SizeHigh << 32) | data.SizeLow);
                         if (size >= LinkCheckMinimum && Links(full) > 1) shared += size; else bytes += size;
                         files++;
+                        if (CountGame(name, ((long)data.SizeHigh << 32) | data.SizeLow, ref cues, ref tracks)) { games++; if (kind == null) kind = GameKindOf(name); }
                         if (changed > newest) newest = changed;
                     }
                 } while (FindNextFileW(handle, out data));
             } finally { FindClose(handle); }
+            if (cues > 0 && tracks > 0) { games += cues; if (kind == null) kind = ".cue"; }
             if (bytes != 0) Interlocked.Add(ref m.Bytes, bytes);
             if (shared != 0) Interlocked.Add(ref m.SharedBytes, shared);
             if (files != 0) { Interlocked.Add(ref m.Files, files); Interlocked.Add(ref FilesRead, files); }
             if (cloud != 0) Interlocked.Add(ref m.CloudOnly, cloud);
+            if (games != 0) { Interlocked.Add(ref m.GameFiles, games); Interlocked.CompareExchange(ref m.GameKind, kind, null); }
+            if (refs != 0) Interlocked.Add(ref m.RefFolders, refs);
             long seen = Interlocked.Read(ref latest[place]);
             while (newest > seen) { long was = Interlocked.CompareExchange(ref latest[place], newest, seen); if (was == seen) break; seen = was; }
         }
@@ -388,6 +595,142 @@ namespace ContextCleaner {
         }
     }
 
+    // Game files in your projects' ref folders (<project root>\<project>\ref and the like): the originals Context Cleaner
+    // never moves. A game file elsewhere with the same bytes is a copy, and removing a copy loses nothing. Names and sizes
+    // are read up front; a file is read in full only when its size matches. As on the Mac.
+    public sealed class KeptGames {
+        readonly List<string> roots = new List<string>();
+        readonly string worktrees;
+        readonly Dictionary<long, List<string>> bySize = new Dictionary<long, List<string>>();
+        readonly Dictionary<string, List<string>> refs = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> digests = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public DateTime Read { get; private set; }
+        public KeptGames(string[] projectRoots, string worktreeRoot) {
+            worktrees = (worktreeRoot ?? "").TrimEnd('\\');
+            foreach (string given in projectRoots ?? new string[0]) {
+                if (string.IsNullOrEmpty(given)) continue;
+                string root = given.TrimEnd('\\');
+                roots.Add(root);
+                foreach (string project in Folders(root)) {
+                    var kept = new List<string>();
+                    foreach (string sub in Folders(project)) { if (Disk.IsOriginalsName(System.IO.Path.GetFileName(sub))) kept.Add(sub); }
+                    if (kept.Count == 0) continue;
+                    refs[project.TrimEnd('\\')] = kept;
+                    foreach (string folder in kept) Index(folder);
+                }
+            }
+            // The longest root first, so a project root inside another is the one an item belongs to.
+            roots.Sort((x, y) => y.Length.CompareTo(x.Length));
+            Read = DateTime.UtcNow;
+        }
+        static List<string> Folders(string parent) {
+            var list = new List<string>();
+            try { foreach (string dir in System.IO.Directory.GetDirectories(parent)) { if ((System.IO.File.GetAttributes(dir) & System.IO.FileAttributes.ReparsePoint) == 0) list.Add(dir); } } catch { }
+            return list;
+        }
+        void Index(string folder) {
+            var stack = new Stack<string>(); stack.Push(folder);
+            while (stack.Count > 0) {
+                string dir = stack.Pop();
+                foreach (string sub in Folders(dir)) stack.Push(sub);
+                string[] names; try { names = System.IO.Directory.GetFiles(dir); } catch { continue; }
+                foreach (string file in names) {
+                    string name = System.IO.Path.GetFileName(file);
+                    if (Disk.GameKindOf(name) == null && !Disk.IsTrack(name)) continue;
+                    long size; try { size = new System.IO.FileInfo(file).Length; } catch { continue; }
+                    List<string> list;
+                    if (!bySize.TryGetValue(size, out list)) { list = new List<string>(); bySize[size] = list; }
+                    list.Add(file);
+                }
+            }
+        }
+        static bool Inside(string path, string parent) { return parent.Length > 0 && path.StartsWith(parent.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase); }
+        static bool InsideOrSame(string path, string parent) { return path.Equals(parent.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) || Inside(path, parent); }
+        // The checkout a Codex worktree folder came from, read from its .git file ("gitdir: <checkout>/.git/worktrees/<name>"),
+        // directly inside it or in the one repository it wraps. Null when there's none.
+        public static string CheckoutOf(string worktree) {
+            string git = System.IO.Path.Combine(worktree, ".git");
+            if (!System.IO.File.Exists(git)) {
+                git = null;
+                foreach (string sub in Folders(worktree)) {
+                    string inner = System.IO.Path.Combine(sub, ".git");
+                    if (!System.IO.File.Exists(inner)) continue;
+                    if (git != null) return null;
+                    git = inner;
+                }
+                if (git == null) return null;
+            }
+            string text; try { text = System.IO.File.ReadAllText(git).Trim(); } catch { return null; }
+            if (!text.StartsWith("gitdir:", StringComparison.Ordinal)) return null;
+            string dir = text.Substring(7).Trim().Replace('/', '\\');
+            int cut = dir.IndexOf("\\.git\\worktrees\\", StringComparison.OrdinalIgnoreCase);
+            return cut > 0 ? dir.Substring(0, cut) : null;
+        }
+        // The folder of the project an item belongs to: a Codex worktree, or a folder in a project root. Null outside them.
+        public string ProjectOf(string path) {
+            if (Inside(path, worktrees)) return worktrees + "\\" + path.Substring(worktrees.Length + 1).Split('\\')[0];
+            foreach (string root in roots) { if (Inside(path, root)) return root + "\\" + path.Substring(root.Length + 1).Split('\\')[0]; }
+            return null;
+        }
+        // The ref folders that stay of the project an item belongs to: its checkout's, outside the item itself.
+        public List<string> RefsFor(string path) {
+            var found = new List<string>();
+            string project = ProjectOf(path);
+            if (project == null) return found;
+            string checkout = Inside(project, worktrees) ? CheckoutOf(project) : project;
+            List<string> list;
+            if (checkout != null && refs.TryGetValue(checkout.TrimEnd('\\'), out list)) { foreach (string folder in list) { if (!InsideOrSame(folder, path)) found.Add(folder); } }
+            return found;
+        }
+        // A project's ref-style folder, or one inside it: below a project's own folder, in a project root or a worktree.
+        public bool IsProjectRef(string path) {
+            string project = ProjectOf(path);
+            if (project == null || path.Length <= project.Length + 1) return false;
+            foreach (string part in path.Substring(project.Length + 1).Split('\\')) { if (Disk.IsOriginalsName(part)) return true; }
+            return false;
+        }
+        // Folder names that say a build made what's inside. Narrower than the build names a scan offers: a folder called bin
+        // may be where someone keeps their own files.
+        public static bool IsBuildName(string name) {
+            string n = name.ToLowerInvariant();
+            if (n == "build" || n == "generated" || n == "intermediates" || n == ".cxx" || n == "out" || n == "dist" || n == "obj" || n == ".build" || n == "target" || n == ".externalnativebuild") return true;
+            return n.StartsWith("build-") || n.StartsWith("build_") || n.StartsWith("cmake-build") || n.StartsWith("deriveddata") || n.EndsWith("-build") || n.EndsWith("_build");
+        }
+        // Whether path sits in build output of its project: some folder between them, or path itself, is named like one.
+        public static bool InBuild(string path, string project) {
+            if (!Inside(path, project)) return false;
+            foreach (string part in path.Substring(project.TrimEnd('\\').Length + 1).Split('\\')) { if (IsBuildName(part)) return true; }
+            return false;
+        }
+        // Whether a ref folder outside the item holds a file with exactly the same bytes as this one.
+        public bool IsKeptCopy(string path, long size, string outside) {
+            List<string> candidates;
+            if (size < 0 || !bySize.TryGetValue(size, out candidates)) return false;
+            string own = null;
+            foreach (string candidate in candidates) {
+                if (candidate.Equals(path, StringComparison.OrdinalIgnoreCase) || InsideOrSame(candidate, outside)) continue;
+                if (own == null) { own = Digest(path); if (own == null) return false; }
+                if (own == Digest(candidate)) return true;
+            }
+            return false;
+        }
+        // A file's SHA-256, kept while its size and date stay the same. Null when it can't be read.
+        string Digest(string path) {
+            try {
+                var info = new System.IO.FileInfo(path);
+                string key = path + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
+                string cached;
+                lock (digests) { if (digests.TryGetValue(key, out cached)) return cached; }
+                using (var stream = info.OpenRead())
+                using (var sha = System.Security.Cryptography.SHA256.Create()) {
+                    string value = BitConverter.ToString(sha.ComputeHash(stream));
+                    lock (digests) { digests[key] = value; }
+                    return value;
+                }
+            } catch { return null; }
+        }
+    }
+
     public sealed class Item : INotifyPropertyChanged {
         public string Path { get; set; }
         public string Name { get; set; }
@@ -409,6 +752,12 @@ namespace ContextCleaner {
         public long SharedBytes { get; set; }
         public long Files { get; set; }
         public long Unreadable { get; set; }
+        // Game files and ref-style folders a scan saw inside: such a folder is never offered for the Recycle Bin.
+        public long GameFiles { get; set; }
+        public long RefFolders { get; set; }
+        public string GameKind { get; set; }
+        // Set when every game file inside can be had again, copies of ones in a ref folder or build output made from one: then they don't hold it back.
+        public bool GamesKept { get; set; }
         public long? Growth { get; set; }
         // When the scan Growth is measured against was taken, for example "Nov 7".
         public string GrowthSince { get; set; }
@@ -439,6 +788,15 @@ namespace ContextCleaner {
                 }
             }
         }
+        // A Free Up Space row's tooltip: what it is, what removing it costs, how, and where it is. As on the Mac's row details.
+        public string Details { get {
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(Explanation)) parts.Add(Explanation);
+            if (!string.IsNullOrEmpty(Consequence)) parts.Add("Removing it: " + Consequence);
+            if (!string.IsNullOrEmpty(HowTo)) parts.Add(HowTo);
+            parts.Add(Path);
+            return string.Join(Environment.NewLine + Environment.NewLine, parts);
+        } }
         // Second line under the name: what wrote it and what kind of thing it is.
         public string SubLine { get { return App == Category || string.IsNullOrEmpty(Category) ? App : App + " · " + Category; } }
         public string UntouchedText {
@@ -557,7 +915,7 @@ function Test-CCInside([string]$Path, [string]$Parent, [switch]$OrSame) {
 
 # Folder names projects use for files you supply to build them: original game data, disc files, assets you own.
 # Git doesn't keep them and no tool downloads them again, so they're never offered for the Recycle Bin. As on the Mac.
-$script:OriginalsNames = @('ref', 'refs', 'reference', 'references', 'original', 'originals')
+$script:OriginalsNames = @('ref', 'refs', 'reference', 'references', 'original', 'originals', 'roms', 'isos', 'gamedata', 'game-data')
 # A project's ref folder or anything inside one, or a project folder with one directly inside. Only inside the project folders.
 function Test-CCOriginals([string]$Path, $Settings) {
     if (-not $Path -or $Path -match '\\\.git(\\|$)') { return $false }
@@ -570,6 +928,30 @@ function Test-CCOriginals([string]$Path, $Settings) {
     $false
 }
 
+# Game files in the ref folders under each project root, read again every ten minutes. A game file elsewhere with the same
+# bytes is a copy, and one in build output of a project whose ref folder stays is made again by building. As on the Mac.
+function Get-CCKeptGames($Settings) {
+    if (-not $script:KeptGames -or ([datetime]::UtcNow - $script:KeptGames.Read).TotalMinutes -ge 10) {
+        $script:KeptGames = [ContextCleaner.KeptGames]::new([string[]]@($Settings.projectRoots | Where-Object { $_ }), (Join-CC $script:CCHome '.codex\worktrees'))
+    }
+    $script:KeptGames
+}
+# The project an item belongs to, for By project: for a Codex worktree the checkout it came from, read from its .git file,
+# otherwise its folder in a project root. $null outside a project. As on the Mac.
+$script:WorktreeProjects = @{}
+function Get-CCProjectName([string]$Path, $Settings) {
+    $worktrees = Join-CC $script:CCHome '.codex\worktrees'
+    if (Test-CCInside $Path $worktrees) {
+        $name = $Path.Substring($worktrees.Length + 1).Split('\')[0]
+        if (-not $script:WorktreeProjects.ContainsKey($name)) { $script:WorktreeProjects[$name] = [ContextCleaner.KeptGames]::CheckoutOf((Join-Path $worktrees $name)) }
+        $checkout = $script:WorktreeProjects[$name]
+        return $(if ($checkout) { Split-Path $checkout -Leaf } else { $name })
+    }
+    $root = @($Settings.projectRoots | Where-Object { $_ -and (Test-CCInside $Path $_) } | Sort-Object Length -Descending) | Select-Object -First 1
+    if ($root) { $Path.Substring($root.TrimEnd('\').Length + 1).Split('\')[0] } else { $null }
+}
+# A folder a Codex task made right in .codex for one job, beside Codex's own folders: release-work, issue-investigations. As on the Mac.
+function Test-CCCodexTaskArea([string]$Name) { $Name -match 'release|investigation|evidence|triage|validation' }
 function Test-CCLink([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     [bool]($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
@@ -579,7 +961,7 @@ function Test-CCLink([string]$Path) {
 function Get-CCSettings {
     $path = Join-Path $script:CCData 'settings.json'
     $s = [ordered]@{ projectRoots = @(); tracked = @(); ignored = @(); scanningOff = @(); watched = @(); coverageOff = @(); expected = @()
-        appearance = 'System'; terminal = 'wt'; untouchedDays = 1; byKind = $false; oldestFirst = $false; atLeastGB = 0; projectRootsFound = $false
+        appearance = 'System'; terminal = 'wt'; untouchedDays = 1; byKind = $false; byProject = $false; oldestFirst = $false; atLeastGB = 0; autoUpdate = $true; lastUpdateCheck = ''; projectRootsFound = $false
         remind = @{}; notes = @{}; window = $null }
     if (Test-Path -LiteralPath $path) {
         try { $saved = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } catch { $saved = $null }
@@ -595,8 +977,11 @@ function Get-CCSettings {
             foreach ($value in 'appearance', 'terminal') { if ($saved.$value) { $s[$value] = [string]$saved.$value } }
             if ($null -ne $saved.untouchedDays) { $s.untouchedDays = [int]$saved.untouchedDays }
             if ($null -ne $saved.byKind) { $s.byKind = [bool]$saved.byKind }
+            if ($null -ne $saved.byProject) { $s.byProject = [bool]$saved.byProject }
             if ($null -ne $saved.oldestFirst) { $s.oldestFirst = [bool]$saved.oldestFirst }
             if ($null -ne $saved.atLeastGB) { $s.atLeastGB = [int]$saved.atLeastGB }
+            if ($null -ne $saved.autoUpdate) { $s.autoUpdate = [bool]$saved.autoUpdate }
+            if ($saved.lastUpdateCheck) { $s.lastUpdateCheck = $(if ($saved.lastUpdateCheck -is [datetime]) { $saved.lastUpdateCheck.ToUniversalTime().ToString('o') } else { [string]$saved.lastUpdateCheck }) }
         }
     }
     if (-not $s.projectRoots) {
@@ -639,7 +1024,7 @@ function Save-CCSettings($Settings) {
     # string[] keeps an empty list as [] in Windows PowerShell's JSON.
     $saved = [ordered]@{ projectRoots = [string[]]@($(if ($Settings.projectRootsFound) { } else { $Settings.projectRoots | Where-Object { $_ } })) }
     foreach ($key in 'tracked', 'ignored', 'scanningOff', 'watched', 'coverageOff', 'expected') { $saved[$key] = [string[]]@($Settings.$key | Where-Object { $_ }) }
-    foreach ($key in 'appearance', 'terminal', 'untouchedDays', 'byKind', 'oldestFirst', 'atLeastGB') { if ($null -ne $Settings.$key) { $saved[$key] = $Settings.$key } }
+    foreach ($key in 'appearance', 'terminal', 'untouchedDays', 'byKind', 'byProject', 'oldestFirst', 'atLeastGB', 'autoUpdate', 'lastUpdateCheck') { if ($null -ne $Settings.$key) { $saved[$key] = $Settings.$key } }
     # Reminders that have passed are dropped.
     $remind = [ordered]@{}; if ($Settings.remind) { foreach ($k in @($Settings.remind.Keys)) { $at = ConvertTo-CCUtc $Settings.remind[$k]; if ($at -and $at -gt [datetime]::UtcNow) { $remind[$k] = $Settings.remind[$k] } } }
     $notes = [ordered]@{}; if ($Settings.notes) { foreach ($k in @($Settings.notes.Keys)) { if ($Settings.notes[$k]) { $notes[$k] = $Settings.notes[$k] } } }
@@ -660,7 +1045,7 @@ $script:CacheEntries = @(
     @('npm-cache', 'npm download cache', 'npm', $script:CCLocal), @('pip\cache', 'pip download cache', 'pip', $script:CCLocal),
     @('uv\cache', 'uv package cache', 'uv', $script:CCLocal), @('Yarn\Cache', 'Yarn download cache', 'Yarn', $script:CCLocal), @('pnpm\store', 'pnpm store', 'pnpm', $script:CCLocal),
     @('pnpm-cache', 'pnpm cache', 'pnpm', $script:CCLocal), @('.bun\install\cache', 'Bun package cache', 'Bun', $script:CCHome), @('.nuget\packages', 'NuGet packages', 'NuGet', $script:CCHome),
-    @('NuGet\v3-cache', 'NuGet HTTP cache', 'NuGet', $script:CCLocal), @('.gradle\caches', 'Gradle cache', 'Gradle', $script:CCHome), @('.cargo\registry', 'Cargo registry', 'Cargo', $script:CCHome),
+    @('NuGet\v3-cache', 'NuGet HTTP cache', 'NuGet', $script:CCLocal), @('.gradle\caches', 'Gradle cache', 'Gradle', $script:CCHome), @('.cargo\registry', 'Cargo registry', 'Cargo', $script:CCHome), @('.rustup\toolchains', 'Rust toolchains', 'rustup', $script:CCHome),
     @('go-build', 'Go build cache', 'Go', $script:CCLocal), @('go\pkg\mod', 'Go module cache', 'Go', $script:CCHome), @('ccache', 'ccache compiler cache', 'ccache', $script:CCLocal),
     @('ms-playwright', 'Playwright browsers', 'Playwright', $script:CCLocal), @('electron\Cache', 'Electron downloads', 'Electron', $script:CCLocal),
     @('electron-builder\Cache', 'electron-builder downloads', 'electron-builder', $script:CCLocal), @('.cache\pip', 'pip download cache', 'pip', $script:CCHome), @('.cache\uv', 'uv package cache', 'uv', $script:CCHome)
@@ -705,6 +1090,14 @@ function Get-CCPlaces($Settings) {
         foreach ($repo in $repos) { & $add (New-CCPlace $repo.FullName ('Codex worktree ' + $worktree.Name) 'Codex' codex 'AI tools' 'Worktrees' 'worktree') }
     }
     foreach ($task in Get-CCChildren (Join-CC $h 'Documents\Codex')) { & $add (New-CCPlace $task.FullName ('Codex task folder ' + $task.Name) 'Codex' codex 'AI tools' 'Codex task folders' 'codex-task') }
+    # What Codex tasks left right in .codex (release-work, issue-investigations…), item by item, and a task's visualization
+    # folder when a task worked in it, which shows as folders inside. Codex's own folders aren't listed. As on the Mac.
+    foreach ($area in Get-CCChildren (Join-CC $h '.codex') | Where-Object { Test-CCCodexTaskArea $_.Name }) {
+        foreach ($task in Get-CCChildren $area.FullName) { & $add (New-CCPlace $task.FullName ('Codex ' + $area.Name + ' · ' + $task.Name) 'Codex' codex 'AI tools' 'Codex task folders' 'codex-task') }
+    }
+    foreach ($year in Get-CCChildren (Join-CC $h '.codex\visualizations')) { foreach ($month in Get-CCChildren $year.FullName) { foreach ($day in Get-CCChildren $month.FullName) {
+        foreach ($task in Get-CCChildren $day.FullName | Where-Object { Get-CCChildren $_.FullName }) { & $add (New-CCPlace $task.FullName ('Codex visualization folder · ' + $task.Name) 'Codex' codex 'AI tools' 'Codex task folders' 'codex-task') }
+    } } }
     foreach ($runtime in Get-CCChildren (Join-CC $h '.cache\codex-runtimes')) {
         if ($runtime.Name -eq 'codex-primary-runtime') { & $add (New-CCPlace $runtime.FullName 'Codex runtime (current)' 'Codex' codex 'AI tools' 'App data' 'runtime-current') }
         else { & $add (New-CCPlace $runtime.FullName ('Codex runtime ' + ($runtime.Name -replace '^codex-primary-runtime\.', '')) 'Codex' codex 'AI tools' 'Old Codex runtimes' 'runtime-old') }
@@ -968,6 +1361,25 @@ function Get-CCAbout([string]$Path) {
     $null
 }
 
+# Places that hold an app's or Windows' own data, or are already never offered: game files there aren't checked here.
+$script:GameCheckSkips = @('cache', 'shader', 'crash', 'runtime-old', 'runtime-current', 'game', 'appdata', 'history', 'vm-wsl', 'vm-docker', 'vm-android', 'system', 'windows-old', 'windows-temp', 'temp-old')
+# A folder a scan saw game files or a ref-style folder in. As on the Mac, it's never offered for the Recycle Bin.
+# Unless every game file in it can be had again, copies of ones in a ref folder or build output made from one.
+function Test-CCHoldsGameData($Item) { ($Item.GameFiles -gt 0 -or $Item.RefFolders -gt 0) -and -not $Item.GamesKept -and $script:GameCheckSkips -notcontains $Item.Rule }
+# "4 game files (.iso)", or "a ref folder".
+function Get-CCGamePhrase($Item) {
+    if ($Item.GameFiles -gt 0) { $(if ($Item.GameFiles -eq 1) { '1 game file' } else { [string]$Item.GameFiles + ' game files' }) + $(if ($Item.GameKind) { ' (' + $Item.GameKind + ')' } else { '' }) }
+    else { $(if ($Item.RefFolders -eq 1) { 'a ref folder' } else { [string]$Item.RefFolders + ' ref folders' }) }
+}
+# Disc images and ROMs don't download again, and a ref folder holds what a project builds from: Review first, never moved.
+function Set-CCGameAnswer($Item) {
+    if ($Item.GamesKept) { $Item.Evidence = (@($Item.Evidence, 'Its game files are copies of ones kept in a ref folder, or build output made from one, so removing it loses no original.') | Where-Object { $_ }) -join ' '; return }
+    if (-not (Test-CCHoldsGameData $Item)) { return }
+    if ($Item.Answer -ne $script:Answers.Safe -and $Item.Answer -ne $script:Answers.Rebuildable -and $Item.Answer -ne $script:Answers.Review) { return }
+    $what = Get-CCGamePhrase $Item
+    Set-CCAnswer $Item Review ('Holds ' + $(if ($Item.GameFiles -gt 0) { 'game files' } else { 'a ref folder' })) ('Holds ' + $what + '. Game files and what a project builds from don''t download again, so Context Cleaner never moves this folder.') 'They may be the only copy.' 'Open it in File Explorer. If you have another copy, delete what you don''t need yourself.'
+}
+
 # One answer per folder, with its reason. Ported from the Mac Classifier and adapted to Windows places.
 function Resolve-CCAnswer($Item, $Place, $Newest, $Roomy) {
     $idle = $Item.IdleDays
@@ -1116,6 +1528,7 @@ function Invoke-CCScan([scriptblock]$Progress = { param($text) }) {
         $item.Path = $place.Path; $item.Name = $place.Name; $item.App = $place.App; $item.Group = $place.Group; $item.Category = $place.Category
         $item.Coverage = $place.Coverage; $item.Rule = $place.Rule; $item.Bytes = $m.Bytes; $item.SharedBytes = $m.SharedBytes; $item.Files = $m.Files
         $item.Unreadable = $m.Unreadable; $item.Latest = $m.Latest; $item.LookInside = $place.LookInside
+        $item.GameFiles = $m.GameFiles; $item.RefFolders = $m.RefFolders; $item.GameKind = $m.GameKind
         if ($before.ContainsKey($place.Path)) { $item.Growth = $m.Bytes - $before[$place.Path] }
         $item.GrowthSince = $since
         $notes = @()
@@ -1139,6 +1552,13 @@ function Invoke-CCScan([scriptblock]$Progress = { param($text) }) {
     foreach ($group in $items | Where-Object { $byPath[$_.Path].Siblings } | Group-Object { $byPath[$_.Path].Siblings }) {
         $newest[$group.Name] = ($group.Group | Sort-Object Latest -Descending | Select-Object -First 1).Path
     }
+    # Game files that can be had again, copies of ones kept in a ref folder or build output made from one, don't hold a folder back.
+    $held = @($items | Where-Object { Test-CCHoldsGameData $_ })
+    if ($held) {
+        & $Progress 'Looking for copies of game files in your ref folders'
+        $kept = Get-CCKeptGames $settings
+        foreach ($item in $held) { $item.GamesKept = -not [ContextCleaner.Disk]::FindGameData($item.Path, 5000000, 120000, $kept) }
+    }
     $offerable = $script:Answers.Safe, $script:Answers.Rebuildable, $script:Answers.Review
     foreach ($item in $items) {
         $place = $byPath[$item.Path]
@@ -1150,7 +1570,8 @@ function Invoke-CCScan([scriptblock]$Progress = { param($text) }) {
             $item.Answer = $script:Answers.Review; $item.Reason = 'In use by ' + $item.InUse
             $item.Consequence = $item.InUse + ' is running from here. Quit it first; Windows will not move a folder a program is running from.'
         }
-        $item.Removable = ($offerable -contains $item.Answer) -and -not $item.Withheld -and (Test-CCAllowed $item.Path $settings)
+        Set-CCGameAnswer $item
+        $item.Removable = ($offerable -contains $item.Answer) -and -not $item.Withheld -and -not (Test-CCHoldsGameData $item) -and (Test-CCAllowed $item.Path $settings)
         if (-not $item.Removable -and -not $item.Withheld -and $offerable -contains $item.Answer) { $item.Evidence = (@($item.Evidence, 'Outside the places a command may reach.') | Where-Object { $_ }) -join ' ' }
         Set-CCItemSettings $item $settings
         $item.Selected = $item.Removable -and $item.Answer -eq $script:Answers.Safe -and -not $item.Ignored -and -not $item.InUse -and -not $item.IsSnoozed
@@ -1175,7 +1596,7 @@ function Save-CCScan($Scan) {
     $name = 'scan-' + (ConvertTo-CCUtc $Scan.FinishedAt).ToString('yyyyMMdd-HHmmss') + '.json'
     $temp = Join-Path $dir ($name + '.tmp')
     $fields = 'Path', 'Name', 'App', 'Group', 'Category', 'Coverage', 'Rule', 'Answer', 'Reason', 'Explanation', 'Consequence', 'HowTo', 'Evidence', 'LookInside', 'Action', 'InUse',
-        'Bytes', 'SharedBytes', 'Files', 'Unreadable', 'Growth', 'GrowthSince', 'Removable', 'Withheld', 'Selected'
+        'Bytes', 'SharedBytes', 'Files', 'Unreadable', 'Growth', 'GrowthSince', 'Removable', 'Withheld', 'Selected', 'GameFiles', 'RefFolders', 'GameKind', 'GamesKept'
     $copy = [ordered]@{}
     foreach ($p in $Scan.PSObject.Properties) { if ($p.Name -ne 'Items') { $copy[$p.Name] = $p.Value } }
     $copy.Items = @($Scan.Items | ForEach-Object {
@@ -1216,7 +1637,7 @@ function Get-CCLastScan([switch]$Light) {
     $saved.Items = @($saved.Items | ForEach-Object {
         $i = New-Object ContextCleaner.Item
         foreach ($p in 'Path', 'Name', 'App', 'Group', 'Category', 'Coverage', 'Rule', 'Answer', 'Reason', 'Explanation', 'Consequence', 'HowTo', 'Evidence', 'LookInside', 'Action', 'InUse',
-            'Bytes', 'SharedBytes', 'Files', 'Unreadable', 'Growth', 'GrowthSince', 'Removable', 'Withheld', 'Selected') {
+            'Bytes', 'SharedBytes', 'Files', 'Unreadable', 'Growth', 'GrowthSince', 'Removable', 'Withheld', 'Selected', 'GameFiles', 'RefFolders', 'GameKind', 'GamesKept') {
         $v = $_.$p
         if ($null -ne $_.PSObject.Properties[$p] -and $null -ne $v -and -not ($v -is [Management.Automation.PSCustomObject])) { $i.$p = $v }
         }
@@ -1270,9 +1691,18 @@ function Get-CCReadings {
 }
 
 # Re-check items when a command is copied: anything gone, not allowed, in use or changed since the scan is left out.
-function Test-CCStillOffered($Item, $Settings, $Running) {
+# -Quick leaves out the look for game files: the window uses it to make a plan without freezing, and the mover, which
+# checks every item again just before it moves it, always looks.
+function Test-CCStillOffered($Item, $Settings, $Running, [switch]$Quick) {
     if (-not (Test-Path -LiteralPath $Item.Path)) { return 'Already gone' }
     if (Test-CCOriginals $Item.Path $Settings) { return 'Holds files a project needs to build' }
+    # Game files or a ref-style folder anywhere inside, looked for again now. One too big to look through in time stays too.
+    if (-not $Quick -and $Item.Rule -ne 'temp-old' -and $script:GameCheckSkips -notcontains $Item.Rule) {
+        $game = [ContextCleaner.Disk]::FindGameData($Item.Path, 3000000, 25000, (Get-CCKeptGames $Settings))
+        if ($game -eq 'unchecked') { return 'Too big to check for game files' }
+        if ($game -eq 'unreadable') { return 'Holds a folder that can''t be read' }
+        if ($game) { return 'Holds ' + $game }
+    }
     if (-not (Test-CCAllowed $Item.Path $Settings)) { return 'Not allowed in a command' }
     $inUse = Get-CCInUse $Item.Path $Running
     if ($inUse) { return 'In use by ' + $inUse }
@@ -1288,10 +1718,21 @@ function Test-CCStillOffered($Item, $Settings, $Running) {
 function New-CCPlan([object[]]$Items, [string]$MoverPath) {
     $settings = Get-CCSettings
     $running = Get-CCRunning
-    $kept = @(); $left = @()
+    $kept = @(); $left = @(); $rows = @()
     foreach ($item in $Items) {
-        $why = Test-CCStillOffered $item $settings $running
-        if ($why) { $left += [pscustomobject]@{ Path = $item.Path; Name = $item.Name; Why = $why } } else { $kept += $item }
+        $why = Test-CCStillOffered $item $settings $running -Quick
+        # Rule tells the mover which places are caches a tool owns, which it doesn't look through for game files.
+        $row = [ordered]@{ Path = $item.Path; Name = $item.Name; Answer = $item.Answer; Rule = $item.Rule; Bytes = $item.Bytes; SharedBytes = $item.SharedBytes; Latest = $(if ($item.Latest) { $item.Latest.ToString('o') } else { $null }) }
+        # Old files inside a busy folder are listed now, so the list matches what has sat untouched 3 days by this moment.
+        if (-not $why -and $item.Rule -eq 'temp-old') {
+            $old = [ContextCleaner.Disk]::FindOld($item.Path, (Get-CCOldCutoff $item.Path), 20000)
+            # A disc image or ROM left in the temporary folder isn't one of the old files that move.
+            $row.Paths = [string[]]@($old.Paths.ToArray() | Where-Object { -not [ContextCleaner.Disk]::GameKindOf([IO.Path]::GetFileName($_)) }); $row.Bytes = $old.Bytes
+            $row.Latest = $(if ($old.Latest) { $old.Latest.ToString('o') } else { $null })
+            # The folder itself is in use and stays. With no old files left in it, such as after they were moved, there is nothing to move.
+            if (-not $row.Paths) { $why = 'No old files left to move' }
+        }
+        if ($why) { $left += [pscustomobject]@{ Path = $item.Path; Name = $item.Name; Why = $why } } else { $kept += $item; $rows += [pscustomobject]$row }
     }
     if (-not $kept) { return [pscustomobject]@{ Command = $null; Count = 0; Bytes = 0; LeftOut = $left } }
     $id = (Get-Date).ToString('yyyyMMdd-HHmmss')
@@ -1299,16 +1740,7 @@ function New-CCPlan([object[]]$Items, [string]$MoverPath) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $plan = [pscustomobject]@{
         Id = $id; Created = (Get-Date).ToUniversalTime().ToString('o'); Expires = (Get-Date).AddHours(1).ToUniversalTime().ToString('o')
-        Items = @($kept | ForEach-Object {
-            $row = [ordered]@{ Path = $_.Path; Name = $_.Name; Answer = $_.Answer; Bytes = $_.Bytes; SharedBytes = $_.SharedBytes; Latest = $(if ($_.Latest) { $_.Latest.ToString('o') } else { $null }) }
-            # Old files inside a busy folder are listed now, so the list matches what has sat untouched 3 days by this moment.
-            if ($_.Rule -eq 'temp-old') {
-                $old = [ContextCleaner.Disk]::FindOld($_.Path, (Get-CCOldCutoff $_.Path), 20000)
-                $row.Paths = [string[]]$old.Paths.ToArray(); $row.Bytes = $old.Bytes
-                $row.Latest = $(if ($old.Latest) { $old.Latest.ToString('o') } else { $null })
-            }
-            [pscustomobject]$row
-        })
+        Items = @($rows)
     }
     $file = Join-Path $dir ('plan-' + $id + '.json')
     [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $plan -Depth 4), [Text.UTF8Encoding]::new($false))
@@ -1391,3 +1823,111 @@ function Set-CCShortcut([bool]$On) {
     $link.Save()
 }
 
+# ---------- Updates ----------
+# Once a day the window asks GitHub for the newest Windows release. A newer one is downloaded and installed when
+# Context Cleaner closes, or right away with Restart Now. The release isn't code-signed, so the download must match the
+# SHA-256 the release lists, and its scripts must say they are that version; the old files go to the Recycle Bin.
+$script:CCReleasesUrl = 'https://api.github.com/repos/chrissotraidis/contextcleaner/releases?per_page=30'
+# CC_UPDATE_FEED points the check elsewhere, for tests: a file:/// address works too.
+function Get-CCUpdateFeed { if ($env:CC_UPDATE_FEED) { $env:CC_UPDATE_FEED } else { $script:CCReleasesUrl } }
+# "0.1.3" or "v0.1.3" -> 0, 1, 3. Anything else -> nothing.
+function ConvertTo-CCVersion([string]$Text) {
+    if ($Text -notmatch '^v?(\d+(\.\d+){0,3})$') { return $null }
+    $parts = New-Object 'Collections.Generic.List[int]'
+    foreach ($p in $Matches[1].Split('.')) { $parts.Add([int]$p) }
+    while ($parts.Count -lt 3) { $parts.Add(0) }
+    , $parts.ToArray()
+}
+function Test-CCNewer([int[]]$Candidate, [int[]]$Current) {
+    for ($i = 0; $i -lt [math]::Max($Candidate.Count, $Current.Count); $i++) {
+        $a = if ($i -lt $Candidate.Count) { $Candidate[$i] } else { 0 }; $b = if ($i -lt $Current.Count) { $Current[$i] } else { 0 }
+        if ($a -ne $b) { return $a -gt $b }
+    }
+    $false
+}
+# The newest Windows release newer than Current, with its zip and checksum list; nothing if there's none. Drafts,
+# pre-releases, Mac releases and releases without both files are never offered.
+function Select-CCWindowsRelease($Releases, [string]$Current) {
+    $now = ConvertTo-CCVersion $Current; $best = $null
+    foreach ($r in @($Releases)) {
+        if (-not $r -or $r.draft -or $r.prerelease) { continue }
+        $tag = [string]$r.tag_name
+        if ($tag -notmatch '^windows-v(\d+(\.\d+){0,3})$') { continue }
+        $text = $Matches[1]; $parts = ConvertTo-CCVersion $text
+        if (-not $parts -or -not (Test-CCNewer $parts $now)) { continue }
+        $zipName = 'Context-Cleaner-' + $text + '-windows.zip'
+        $zip = @($r.assets) | Where-Object { $_.name -eq $zipName } | Select-Object -First 1
+        $sums = @($r.assets) | Where-Object { $_.name -eq 'SHA256SUMS.txt' -or $_.name -eq ($zipName + '.sha256') } | Select-Object -First 1
+        if (-not $zip -or -not $sums) { continue }
+        if ($best -and -not (Test-CCNewer $parts $best.Parts)) { continue }
+        $best = [pscustomobject]@{ Version = $text; Parts = $parts; ZipName = $zipName; Zip = [string]$zip.browser_download_url; Sums = [string]$sums.browser_download_url; Page = [string]$r.html_url }
+    }
+    $best
+}
+# The SHA-256 a checksum list gives for one file, lowercased, or nothing.
+function Get-CCSha256For([string]$Text, [string]$Name) {
+    foreach ($line in ($Text -split "\r?\n")) {
+        $parts = @($line.Trim() -split '\s+')
+        if ($parts.Count -lt 2) { continue }
+        if ($parts[-1].TrimStart('*') -eq $Name -and $parts[0] -match '^[0-9a-fA-F]{64}$') { return $parts[0].ToLower() }
+    }
+    $null
+}
+function New-CCWebClient {
+    # Windows PowerShell 5.1 may not offer TLS 1.2 to GitHub unless asked.
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    $client = New-Object Net.WebClient
+    $client.Headers['User-Agent'] = 'ContextCleaner-Windows'; $client.Headers['Accept'] = 'application/vnd.github+json'
+    $client
+}
+function Find-CCUpdate { Select-CCWindowsRelease ((New-CCWebClient).DownloadString((Get-CCUpdateFeed)) | ConvertFrom-Json) $script:CCVersion }
+# Downloads a release, checks it and unpacks it. Returns the folder holding the new app, or throws saying why.
+function Save-CCUpdate($Release) {
+    $dir = Join-Path $script:CCData ('updates\' + $Release.Version + '-' + (Get-Date).ToString('yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $zip = Join-Path $dir $Release.ZipName
+    $client = New-CCWebClient
+    $client.DownloadFile($Release.Zip, $zip)
+    $expected = Get-CCSha256For ($client.DownloadString($Release.Sums)) $Release.ZipName
+    if (-not $expected) { throw 'The release''s checksum list doesn''t name its download.' }
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw 'The download doesn''t match the release''s checksum.' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $stage = Join-Path $dir 'stage'
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
+    $script = Get-ChildItem -LiteralPath $stage -Recurse -Filter 'ContextCleaner.ps1' | Select-Object -First 1
+    if (-not $script) { throw 'The download has no Context Cleaner in it.' }
+    $app = $script.DirectoryName
+    $core = Join-Path $app 'ContextCleaner.Core.ps1'
+    if (-not (Test-Path -LiteralPath $core) -or -not ((Get-Content -LiteralPath $core -Raw -Encoding UTF8) -match ("\`$script:CCVersion = '" + [regex]::Escape($Release.Version) + "'"))) { throw 'The download isn''t the version its release says.' }
+    Get-ChildItem -LiteralPath $app -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+    $app
+}
+# The script that swaps the files once Context Cleaner has closed. Paths come in as arguments, never as code. If copying
+# fails, the old files are put back. The old ones go to the Recycle Bin, where Restore works; -KeepBackup keeps them.
+$script:CCInstallScript = @'
+param([int]$ProcessId, [string]$Stage, [string]$Target, [switch]$Relaunch, [switch]$KeepBackup)
+$ErrorActionPreference = 'Stop'
+try { Wait-Process -Id $ProcessId -Timeout 120 -ErrorAction SilentlyContinue } catch { }
+if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) { exit 1 }
+$backup = Join-Path ([IO.Path]::GetTempPath()) ('Context Cleaner before update ' + (Get-Date).ToString('yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory -Path $backup | Out-Null
+$names = @(Get-ChildItem -LiteralPath $Stage -Force | ForEach-Object { $_.Name })
+foreach ($n in $names) { $p = Join-Path $Target $n; if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination $backup -Recurse -Force } }
+try { foreach ($n in $names) { Copy-Item -LiteralPath (Join-Path $Stage $n) -Destination $Target -Recurse -Force } }
+catch {
+    foreach ($n in @(Get-ChildItem -LiteralPath $backup -Force | ForEach-Object { $_.Name })) { Copy-Item -LiteralPath (Join-Path $backup $n) -Destination $Target -Recurse -Force }
+    exit 1
+}
+if (-not $KeepBackup) { try { Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($backup, 'OnlyErrorDialogs', 'SendToRecycleBin') } catch { } }
+if ($Relaunch) { Start-Process -FilePath (Join-Path $Target 'Context Cleaner.cmd') -WindowStyle Hidden }
+exit 0
+'@
+# Writes the swap script and returns the arguments that run it. Folders are trimmed of a trailing \, which would
+# otherwise escape the closing quote.
+function Get-CCInstallArguments([int]$ProcessId, [string]$Stage, [string]$Target, [switch]$Relaunch, [switch]$KeepBackup) {
+    $dir = Join-Path $script:CCData 'updates'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $file = Join-Path $dir 'install.ps1'
+    [IO.File]::WriteAllText($file, $script:CCInstallScript, (New-Object Text.UTF8Encoding $true))
+    '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $file + '" -ProcessId ' + $ProcessId + ' -Stage "' + $Stage.TrimEnd('\') + '" -Target "' + $Target.TrimEnd('\') + '"' + $(if ($Relaunch) { ' -Relaunch' } else { '' }) + $(if ($KeepBackup) { ' -KeepBackup' } else { '' })
+}

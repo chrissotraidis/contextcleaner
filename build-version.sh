@@ -9,14 +9,15 @@ mkdir -p "$release_root"
 git -C "$source_dir" rev-parse HEAD > "$release_root/source-revision.txt"
 git -C "$source_dir" status --porcelain > "$release_root/source-status.txt"
 printf '%s\n' "$icon_source" > "$release_root/icon-source.txt"
-stage_dir="$HOME/Library/Application Support/Context Cleaner Development/Builds/$(uuidgen)"
+# ".noindex" keeps Spotlight from listing every build's app when searching for Context Cleaner.
+stage_dir="$HOME/Library/Application Support/Context Cleaner Development/Builds/$(uuidgen).noindex"
 mkdir -p "$stage_dir"
 app="$stage_dir/Context Cleaner.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # No cleanup trap. Every stage, failed build and previous release is preserved.
 swiftc -swift-version 5 -O -target arm64-apple-macos14.0 -Xlinker -no_adhoc_codesign \
  "$source_dir/Sources/Planner.swift" "$source_dir/Sources/Contents.swift" "$source_dir/Sources/Domain.swift" "$source_dir/Sources/Classifier.swift" "$source_dir/Sources/Store.swift" "$source_dir/Sources/Inventory.swift" \
- "$source_dir/Sources/Activity.swift" "$source_dir/Sources/OverviewData.swift" "$source_dir/Sources/Coverage.swift" "$source_dir/Sources/Design.swift" "$source_dir/Sources/Settings.swift" "$source_dir/Sources/Dashboard.swift" "$source_dir/Sources/ContentsBrowser.swift" "$source_dir/Sources/Model.swift" "$source_dir/Sources/App.swift" \
+ "$source_dir/Sources/Activity.swift" "$source_dir/Sources/OverviewData.swift" "$source_dir/Sources/Coverage.swift" "$source_dir/Sources/Design.swift" "$source_dir/Sources/Settings.swift" "$source_dir/Sources/Dashboard.swift" "$source_dir/Sources/ContentsBrowser.swift" "$source_dir/Sources/Model.swift" "$source_dir/Sources/App.swift" "$source_dir/Sources/Updater.swift" \
  -framework SwiftUI -framework AppKit -framework Charts -o "$app/Contents/MacOS/ContextCleaner"
 iconset="$stage_dir/ContextCleaner.iconset"
 mkdir "$iconset"
@@ -35,8 +36,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Context Cleaner</string>
 <key>CFBundleIconFile</key><string>ContextCleaner</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.27.0</string>
-<key>CFBundleVersion</key><string>69</string>
+<key>CFBundleShortVersionString</key><string>0.30.0</string>
+<key>CFBundleVersion</key><string>73</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
@@ -59,7 +60,7 @@ mkdir "$package_dir"
 ditto "$app" "$package_dir/Context Cleaner.app"
 ln -s /Applications "$package_dir/Applications"
 printf '%s\n' "$stage_dir" > "$release_root/build-stage.txt"
-hdiutil create -volname 'Context Cleaner 0.27.0' -srcfolder "$package_dir" -format UDZO "$release_root/Context-Cleaner-0.27.0.dmg"
-hdiutil verify "$release_root/Context-Cleaner-0.27.0.dmg"
-(cd "$release_root" && shasum -a 256 Context-Cleaner-0.27.0.dmg > SHA256SUMS.txt)
+hdiutil create -volname 'Context Cleaner 0.30.0' -srcfolder "$package_dir" -format UDZO "$release_root/Context-Cleaner-0.30.0.dmg"
+hdiutil verify "$release_root/Context-Cleaner-0.30.0.dmg"
+(cd "$release_root" && shasum -a 256 Context-Cleaner-0.30.0.dmg > SHA256SUMS.txt)
 printf 'App retained at: %s\n' "$app"

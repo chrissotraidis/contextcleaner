@@ -317,7 +317,8 @@
     </Style>
 
     <DataTemplate x:Key="FreeRow">
-      <Grid Height="44" Background="Transparent">
+      <Grid Height="44" Background="Transparent" ToolTipService.ShowDuration="60000">
+        <Grid.ToolTip><ToolTip MaxWidth="460"><TextBlock Text="{Binding Details}" TextWrapping="Wrap"/></ToolTip></Grid.ToolTip>
         <Grid.ColumnDefinitions><ColumnDefinition Width="34"/><ColumnDefinition Width="14"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <CheckBox IsChecked="{Binding Selected, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Name}"/>
         <Border Grid.Column="1" Style="{StaticResource AnswerBar}" Height="32" HorizontalAlignment="Left"/>
@@ -416,7 +417,7 @@
             </StackPanel>
             <TextBox x:Name="SearchBox" Style="{StaticResource Search}" Tag="Search folders (Ctrl+F)" Width="250" Margin="0,0,8,0" VerticalAlignment="Center"/>
             <Button x:Name="StopButton" Visibility="Collapsed" Margin="0,0,8,0" ToolTip="Stop the scan (Esc)"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE71A;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,8,0"/><TextBlock Text="Stop"/></StackPanel></Button>
-            <Button x:Name="ScanButton" Style="{StaticResource AccentButton}" ToolTip="Scan your drive. Reads sizes and dates only (Ctrl+R)"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock Text="Scan"/></StackPanel></Button>
+            <Button x:Name="ScanButton" Style="{StaticResource AccentButton}" ToolTip="Scan your drive. Reads sizes and dates and changes nothing (Ctrl+R)"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock Text="Scan"/></StackPanel></Button>
             <Button x:Name="MoreButton" Style="{StaticResource IconButton}" Content="&#xE712;" Margin="4,0,0,0" ToolTip="More" AutomationProperties.Name="More">
               <Button.ContextMenu><ContextMenu>
                 <MenuItem x:Name="MenuExport" Header="Export Cleanup List…" Tag="&#xE9F9;" InputGestureText="Ctrl+E"/>
@@ -538,6 +539,7 @@
                       <RadioButton x:Name="OrderBig" Style="{StaticResource Seg}" Content="Biggest first" GroupName="order"/>
                       <RadioButton x:Name="OrderOld" Style="{StaticResource Seg}" Content="Oldest first" GroupName="order" ToolTip="What has sat untouched longest goes on top"/>
                       <RadioButton x:Name="OrderKind" Style="{StaticResource Seg}" Content="By kind" GroupName="order"/>
+                      <RadioButton x:Name="OrderProject" Style="{StaticResource Seg}" Content="By project" GroupName="order" ToolTip="A Codex worktree goes with the repository it came from"/>
                     </StackPanel>
                   </Border>
                   <Border Style="{StaticResource SegBox}" Margin="0,0,16,8" ToolTip="Leaves out smaller items">
@@ -561,6 +563,11 @@
                     </Border>
                   </StackPanel>
                 </WrapPanel>
+                <!-- What a shorter untouched time adds, as on the Mac: one click to see it -->
+                <StackPanel x:Name="FreeShorter" Orientation="Horizontal" Margin="0,0,0,4" Visibility="Collapsed">
+                  <Button x:Name="FreeShorter7" Style="{StaticResource Link}" FontSize="12" Tag="7" Margin="0,0,12,0"/>
+                  <Button x:Name="FreeShorter1" Style="{StaticResource Link}" FontSize="12" Tag="1"/>
+                </StackPanel>
                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                   <TextBlock Text="&#xE74D;" Style="{StaticResource Glyph}" FontSize="13" Foreground="{DynamicResource Bin}" Margin="0,0,6,0"/>
                   <TextBlock x:Name="FreeBinNote" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
@@ -836,11 +843,21 @@
                   <StackPanel><TextBlock Text="Scan once a day"/><TextBlock x:Name="SetDailySub" Style="{StaticResource Caption}"/></StackPanel>
                 </DockPanel>
               </Border>
-              <Border Style="{StaticResource CardBox}" Margin="0,0,0,18">
+              <Border Style="{StaticResource CardBox}" Margin="0,0,0,4">
                 <DockPanel>
                   <CheckBox x:Name="SetShortcut" DockPanel.Dock="Right" Style="{StaticResource Toggle}" VerticalAlignment="Center"/>
                   <TextBlock Text="&#xE8FC;" Style="{StaticResource Glyph}" FontSize="20" Margin="0,0,16,0"/>
                   <StackPanel><TextBlock Text="Start menu shortcut"/><TextBlock Text="Open Context Cleaner from Start, with its icon and no console window. Pin it to Start or the taskbar from there." Style="{StaticResource Caption}"/></StackPanel>
+                </DockPanel>
+              </Border>
+              <Border Style="{StaticResource CardBox}" Margin="0,0,0,18">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="SetUpdateNow" Content="Check Now" Margin="0,0,12,0"/>
+                    <CheckBox x:Name="SetUpdate" Style="{StaticResource Toggle}" VerticalAlignment="Center"/>
+                  </StackPanel>
+                  <TextBlock Text="&#xE896;" Style="{StaticResource Glyph}" FontSize="20" Margin="0,0,16,0"/>
+                  <StackPanel><TextBlock Text="Keep Context Cleaner up to date"/><TextBlock x:Name="SetUpdateSub" Style="{StaticResource Caption}" TextWrapping="Wrap"/></StackPanel>
                 </DockPanel>
               </Border>
 
@@ -893,7 +910,7 @@
                   <Image x:Name="AboutIcon" Width="40" Height="40" Margin="0,0,16,0" VerticalAlignment="Top"/>
                   <StackPanel>
                     <TextBlock x:Name="SetVersion" FontWeight="SemiBold"/>
-                    <TextBlock Text="Context Cleaner never deletes files. It reads sizes and dates, and copies a command that moves what you tick to the Recycle Bin. No network access." Style="{StaticResource Caption}"/>
+                    <TextBlock Text="Context Cleaner never deletes files. It reads sizes and dates (and a game file, to compare it with one in a project's ref folder), and copies a command that moves what you tick to the Recycle Bin. Its only network use is the daily check for a newer version, which you can turn off above." Style="{StaticResource Caption}"/>
                     <TextBlock x:Name="SetDataText" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
                   </StackPanel>
                 </DockPanel>
@@ -911,7 +928,10 @@
               <TextBlock x:Name="Status" Style="{StaticResource Caption}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
             <TextBlock x:Name="Message" Grid.Column="1" Style="{StaticResource Caption}" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="24,0,0,0"/>
-            <Button x:Name="MessageTerminal" Grid.Column="2" Style="{StaticResource Link}" Content="Open Terminal" FontSize="12" Visibility="Collapsed" Margin="6,0,0,0"/>
+            <StackPanel Grid.Column="2" Orientation="Horizontal">
+              <Button x:Name="MessageTerminal" Style="{StaticResource Link}" Content="Open Terminal" FontSize="12" Visibility="Collapsed" Margin="6,0,0,0"/>
+              <Button x:Name="MessageUpdate" Style="{StaticResource Link}" Content="Restart Now" FontSize="12" Visibility="Collapsed" Margin="6,0,0,0" ToolTip="Closes Context Cleaner, installs the new version and opens it again"/>
+            </StackPanel>
           </Grid>
         </Border>
       </Grid>

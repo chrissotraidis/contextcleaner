@@ -11,7 +11,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Tests failed; nothing was built.' }
 New-Item -ItemType Directory -Path $Out | Out-Null
 $stage = Join-Path $Out ('Context Cleaner ' + $version)
 New-Item -ItemType Directory -Path $stage | Out-Null
-foreach ($f in 'Context Cleaner.cmd', 'ContextCleaner.ps1', 'ContextCleaner.Core.ps1', 'ContextCleaner.xaml', 'Move-ToRecycleBin.ps1', 'icon.ico', 'icon.png', 'README.md') {
+foreach ($f in 'Context Cleaner.cmd', 'ContextCleaner.ps1', 'ContextCleaner.Core.ps1', 'ContextCleaner.xaml', 'Move-ToRecycleBin.ps1', 'Agent.ps1', 'icon.ico', 'icon.png', 'README.md') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $stage
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\LICENSE') -Destination $stage

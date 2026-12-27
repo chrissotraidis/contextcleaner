@@ -166,6 +166,29 @@ struct FolderMeasurement: Codable, Identifiable {
     var contents: FolderContents? = nil
     /// Folders inside whose contents are kept only in iCloud. They aren't downloaded, so what's in them is unknown.
     var cloudOnlyFolders: Int? = nil
+    /// What removing this folder alone gives back: its files, less the parts copies elsewhere still use. Nil when unknown.
+    var ownBytes: Int64? = nil
+    /// APFS copies in here that share their data with files outside it, biggest first: that part comes back only once
+    /// every copy is gone.
+    var sharedCopies: [SharedCopies]? = nil
+}
+/// Files in one folder that share the same data on disk (APFS clones), of how many there are in all.
+struct SharedCopies: Codable, Equatable { let id: UInt64; var bytes: Int64; var here: Int; var all: Int }
+/// What removing these together gives back once the Trash is emptied. Two builds sharing a copy give its space back only
+/// when both go, so this can be more than each on its own, and less than their sizes added up. An item no scan measured
+/// this way counts its size.
+func freedBytes(_ items: [(path: String, bytes: Int64)], measured: (String) -> FolderMeasurement?) -> Int64 {
+    var total: Int64 = 0, families: [UInt64: SharedCopies] = [:]
+    for item in items {
+        guard let m = measured(item.path), let own = m.ownBytes else { total += item.bytes; continue }
+        total += own
+        for copy in m.sharedCopies ?? [] {
+            var family = families[copy.id] ?? SharedCopies(id: copy.id, bytes: 0, here: 0, all: copy.all)
+            family.here += copy.here; family.bytes = max(family.bytes, copy.bytes); family.all = max(family.all, copy.all)
+            families[copy.id] = family
+        }
+    }
+    return total + families.values.reduce(0) { $0 + ($1.here >= $1.all ? $1.bytes : 0) }
 }
 struct ScanRecord: Codable, Identifiable {
     var schema = 1

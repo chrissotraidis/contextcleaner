@@ -2,7 +2,7 @@
 # Reads sizes and dates only. Nothing here deletes, moves or changes a file.
 # Runs on Windows PowerShell 5.1, which every Windows 10 and 11 has, and on PowerShell 7.
 
-$script:CCVersion = '0.1.6'
+$script:CCVersion = '0.2.0'
 $script:CCHome = [Environment]::GetFolderPath('UserProfile')
 $script:CCLocal = [Environment]::GetFolderPath('LocalApplicationData')
 $script:CCRoaming = [Environment]::GetFolderPath('ApplicationData')
@@ -513,7 +513,46 @@ namespace ContextCleaner {
         public long Bytes; public DateTime? Latest; public bool More;
     }
 
+    // One thing in the Recycle Bin, from the bin's own record of it: where it was, where it is now, and when it went.
+    public sealed class BinEntry { public string Original; public string Stored; public string Record; public DateTime Deleted; public long Bytes; }
+
     public static class RecycleBin {
+        // Everything one account has in a drive's bin. Each item has a small $I record beside its $R data. Read-only.
+        public static List<BinEntry> Entries(string root, string sid) {
+            var found = new List<BinEntry>();
+            string folder = Path.Combine(Path.Combine(root, "$Recycle.Bin"), sid);
+            string[] records;
+            try { records = Directory.GetFiles(folder, "$I*"); } catch { return found; }
+            foreach (string record in records) {
+                try {
+                    byte[] b = File.ReadAllBytes(record);
+                    if (b.Length < 28) continue;
+                    long version = BitConverter.ToInt64(b, 0);
+                    int at = version == 2 ? 28 : 24, length = version == 2 ? BitConverter.ToInt32(b, 24) * 2 : 520;
+                    if ((version != 1 && version != 2) || length <= 0 || at + length > b.Length) continue;
+                    string original = Encoding.Unicode.GetString(b, at, length);
+                    int end = original.IndexOf('\0'); if (end >= 0) original = original.Substring(0, end);
+                    string stored = Path.Combine(folder, "$R" + Path.GetFileName(record).Substring(2));
+                    if (original.Length == 0 || (!File.Exists(stored) && !Directory.Exists(stored))) continue;
+                    found.Add(new BinEntry { Original = original, Stored = stored, Record = record, Deleted = DateTime.FromFileTimeUtc(BitConverter.ToInt64(b, 16)), Bytes = BitConverter.ToInt64(b, 8) });
+                } catch { }
+            }
+            return found;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string from, string to, uint flags);
+        static string Long(string path) { return path.StartsWith(@"\\") ? path : @"\\?\" + path; }
+        // Puts one item back where it was: a rename on the same drive that never replaces anything. Returns null when it's
+        // back, or why it isn't. Only then is the bin's record of it, which now leads nowhere, removed, as Restore does.
+        public static string PutBack(BinEntry entry) {
+            if (File.Exists(entry.Original) || Directory.Exists(entry.Original)) return "Something else is in its place now";
+            if (!File.Exists(entry.Stored) && !Directory.Exists(entry.Stored)) return "It is no longer in the Recycle Bin";
+            string parent = Path.GetDirectoryName(entry.Original);
+            try { Directory.CreateDirectory(parent); } catch { return "Its folder could not be made again"; }
+            if (Disk.ThroughLink(parent)) return "Its folder is a link now";
+            if (!MoveFileExW(Long(entry.Stored), Long(entry.Original), 0)) return "Windows did not allow it (code " + Marshal.GetLastWin32Error() + "). Open the Recycle Bin and choose Restore";
+            try { File.Delete(entry.Record); } catch { }
+            return null;
+        }
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct FileOp {
             public IntPtr hwnd; public uint wFunc; public string pFrom; public string pTo; public ushort fFlags;
@@ -1703,7 +1742,7 @@ function Test-CCStillOffered($Item, $Settings, $Running, [switch]$Quick) {
         if ($game -eq 'unreadable') { return 'Holds a folder that can''t be read' }
         if ($game) { return 'Holds ' + $game }
     }
-    if (-not (Test-CCAllowed $Item.Path $Settings)) { return 'Not allowed in a command' }
+    if (-not (Test-CCAllowed $Item.Path $Settings)) { return 'Not one Context Cleaner moves' }
     $inUse = Get-CCInUse $Item.Path $Running
     if ($inUse) { return 'In use by ' + $inUse }
     # Old files inside a busy folder: the folder itself changes all the time; each file is checked when it moves.
@@ -1714,15 +1753,137 @@ function Test-CCStillOffered($Item, $Settings, $Running, [switch]$Quick) {
     $null
 }
 
+# Links near the top of projects and worktrees that lead into another folder: a worktree may link to another's packages or
+# ref folder rather than copy them. Three folders deep; only names are read. As on the Mac.
+function Get-CCProjectLinks($Settings) {
+    foreach ($root in @($Settings.projectRoots | Where-Object { $_ }) + @(Join-CC $script:CCHome '.codex\worktrees')) {
+        foreach ($project in Get-CCChildren $root) {
+            $level = @($project.FullName)
+            foreach ($depth in 1..3) {
+                $next = @()
+                foreach ($parent in $level) {
+                    $folders = @(); try { $folders = [IO.Directory]::GetDirectories($parent) } catch { }
+                    foreach ($f in $folders) {
+                        if (@('.git', 'node_modules') -contains [IO.Path]::GetFileName($f)) { continue }
+                        $isLink = $true; try { $isLink = [bool]([IO.File]::GetAttributes($f) -band [IO.FileAttributes]::ReparsePoint) } catch { continue }
+                        if (-not $isLink) { $next += $f; continue }
+                        $target = @((Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue).Target) | Where-Object { $_ } | Select-Object -First 1
+                        if (-not $target) { continue }
+                        if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $parent $target }
+                        [pscustomobject]@{ Project = $project.FullName; Link = $f; Target = [IO.Path]::GetFullPath($target).TrimEnd('\') }
+                    }
+                }
+                $level = $next
+            }
+        }
+    }
+}
+# Whether something staying behind links into this item. A link inside an item that moves goes along with it, and a
+# project's link to its own build output comes back with the build.
+function Test-CCLinkedInto([string]$Path, $Links, [string[]]$Moving) {
+    foreach ($l in @($Links | Where-Object { $_ })) {
+        if (-not (Test-CCInside $l.Target $Path -OrSame) -or (Test-CCInside $Path $l.Project -OrSame)) { continue }
+        if (-not ($Moving | Where-Object { Test-CCInside $l.Link $_ })) { return $true }
+    }
+    $false
+}
+
+# The Recycle Bin on a drive: whether it keeps what's sent to it, and the most it holds (0 when Windows doesn't say).
+# A network or removable drive has no bin, and Windows would delete at once there.
+function Get-CCBin([string]$Path) {
+    $root = [IO.Path]::GetPathRoot($Path)
+    if (-not $script:Bins) { $script:Bins = @{} }
+    if ($script:Bins.ContainsKey($root)) { return $script:Bins[$root] }
+    $keeps = $false; $capacity = [long]0
+    try {
+        $keeps = $root -match '^[A-Za-z]:' -and (New-Object IO.DriveInfo $root).DriveType -eq 'Fixed'
+        $policy = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer' -ErrorAction SilentlyContinue
+        if ($policy -and $policy.PSObject.Properties['NoRecycleFiles'] -and $policy.NoRecycleFiles -eq 1) { $keeps = $false }
+        $volume = (Get-CimInstance Win32_Volume -Filter ("DriveLetter='" + $root.Substring(0, 2) + "'") -ErrorAction SilentlyContinue).DeviceID
+        if ($volume -match '\{[^}]+\}') {
+            $bin = Get-ItemProperty ('HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\' + $Matches[0]) -ErrorAction SilentlyContinue
+            if ($bin -and $bin.NukeOnDelete -eq 1) { $keeps = $false }
+            if ($bin -and $bin.MaxCapacity) { $capacity = [long]$bin.MaxCapacity * 1MB }
+        }
+    } catch { }
+    $script:Bins[$root] = [pscustomobject]@{ Keeps = [bool]$keeps; Capacity = $capacity }
+    $script:Bins[$root]
+}
+
+# What a cleanup moved that the Recycle Bin still holds, by item. Matched by where each thing was and when it went, so
+# something of the same name from another day is never mistaken for it. Cleanups from before 0.2.0 have no start time.
+function Get-CCBinEntries([string[]]$Paths) {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach ($root in @($Paths | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetPathRoot($_) } | Sort-Object -Unique)) { [ContextCleaner.RecycleBin]::Entries($root, $sid) }
+}
+function Get-CCInBin($Record, $Entries = $null) {
+    if (-not $Record.PSObject.Properties['Started'] -or -not $Record.Moved) { return @() }
+    if ($null -eq $Entries) { $Entries = @(Get-CCBinEntries $Record.Moved) }
+    $from = (ConvertTo-CCUtc $Record.Started).AddSeconds(-2); $to = (ConvertTo-CCUtc $Record.At).AddSeconds(2)
+    $Entries = @($Entries | Where-Object { $_.Deleted -ge $from -and $_.Deleted -le $to })
+    foreach ($path in $Record.Moved) {
+        $mine = @($Entries | Where-Object { $_.Original -ieq $path })
+        # Old files moved out of a busy folder that itself stayed.
+        if (-not $mine) { $mine = @($Entries | Where-Object { Test-CCInside $_.Original $path }) }
+        if ($mine) { [pscustomobject]@{ Path = $path; Entries = $mine } }
+    }
+}
+# Puts items back where they were. Never replaces anything. Returns each item with why it's not back, or nothing.
+function Restore-CCItems($Items) {
+    foreach ($item in @($Items | Sort-Object { $_.Path.Length })) {
+        $why = $null
+        foreach ($entry in $item.Entries) { $problem = [ContextCleaner.RecycleBin]::PutBack($entry); if ($problem -and -not $why) { $why = $problem } }
+        [pscustomobject]@{ Path = $item.Path; Why = $why }
+    }
+}
+
+# Suggestions from agents and scripts. Only ever a suggestion: the window checks each item by the same rules as its own
+# list, shows them all, and nothing moves until you choose to. Each is a new file; closing one adds a .done file beside it.
+function Get-CCOffered($Scan, [int]$Hours = 24) {
+    @($Scan.Items | Where-Object { $_.Removable -and -not $_.Withheld -and -not $_.Ignored -and -not $_.IsSnoozed -and $_.Latest -and ([datetime]::UtcNow - $_.Latest).TotalHours -ge $Hours } | Sort-Object Bytes -Descending)
+}
+function Save-CCProposal([string]$From, [object[]]$Items) {
+    $dir = Join-Path $script:CCData 'proposals'; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $id = [guid]::NewGuid().ToString()
+    $proposal = [pscustomobject]@{ Id = $id; At = [datetime]::UtcNow.ToString('o'); From = $From; Items = @($Items) }
+    [IO.File]::WriteAllText((Join-Path $dir ($id + '.json')), (ConvertTo-Json -InputObject $proposal -Depth 4), [Text.UTF8Encoding]::new($false))
+}
+function Get-CCProposals {
+    $dir = Join-Path $script:CCData 'proposals'
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    @(Get-ChildItem -LiteralPath $dir -Filter '*.json' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir ($_.BaseName + '.done'))) } | ForEach-Object {
+        $file = $_
+        try { $p = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; if ($p.Id -eq $file.BaseName -and $p.From -and $p.Items) { $p } } catch { }
+    } | Sort-Object { ConvertTo-CCUtc $_.At } -Descending)
+}
+function Close-CCProposal([string]$Id) { [IO.File]::WriteAllText((Join-Path $script:CCData ('proposals\' + $Id + '.done')), '') }
+
+# Writes the list a move reads, and when it expires. Returns its path.
+function Save-CCPlan([object[]]$Rows) {
+    $id = (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 4)
+    $dir = Join-Path $script:CCData 'plans'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $plan = [pscustomobject]@{
+        Id = $id; Created = (Get-Date).ToUniversalTime().ToString('o'); Expires = (Get-Date).AddHours(1).ToUniversalTime().ToString('o')
+        Items = @($Rows)
+    }
+    $file = Join-Path $dir ('plan-' + $id + '.json')
+    [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $plan -Depth 4), [Text.UTF8Encoding]::new($false))
+    $file
+}
+
 # The plan a command runs: what to move, what each looked like at the scan, and when the plan expires.
-function New-CCPlan([object[]]$Items, [string]$MoverPath) {
+# -Unchecked leaves every check to the mover: the window runs it with -WhatIf in the background before you review.
+function New-CCPlan([object[]]$Items, [string]$MoverPath, [switch]$Unchecked) {
     $settings = Get-CCSettings
     $running = Get-CCRunning
     $kept = @(); $left = @(); $rows = @()
     foreach ($item in $Items) {
-        $why = Test-CCStillOffered $item $settings $running -Quick
+        $why = if (-not $Unchecked) { Test-CCStillOffered $item $settings $running -Quick }
         # Rule tells the mover which places are caches a tool owns, which it doesn't look through for game files.
-        $row = [ordered]@{ Path = $item.Path; Name = $item.Name; Answer = $item.Answer; Rule = $item.Rule; Bytes = $item.Bytes; SharedBytes = $item.SharedBytes; Latest = $(if ($item.Latest) { $item.Latest.ToString('o') } else { $null }) }
+        $row = [ordered]@{ Path = $item.Path; Name = $item.Name; Answer = $item.Answer; Rule = $item.Rule; Bytes = $item.Bytes; SharedBytes = $item.SharedBytes; Latest = $(if ($item.Latest) { $item.Latest.ToString('o') } else { $null })
+            # When the folder itself was made: another one put in its place since is never moved.
+            Made = $(try { (Get-Item -LiteralPath $item.Path -Force -ErrorAction Stop).CreationTimeUtc.ToString('o') } catch { $null }) }
         # Old files inside a busy folder are listed now, so the list matches what has sat untouched 3 days by this moment.
         if (-not $why -and $item.Rule -eq 'temp-old') {
             $old = [ContextCleaner.Disk]::FindOld($item.Path, (Get-CCOldCutoff $item.Path), 20000)
@@ -1734,21 +1895,13 @@ function New-CCPlan([object[]]$Items, [string]$MoverPath) {
         }
         if ($why) { $left += [pscustomobject]@{ Path = $item.Path; Name = $item.Name; Why = $why } } else { $kept += $item; $rows += [pscustomobject]$row }
     }
-    if (-not $kept) { return [pscustomobject]@{ Command = $null; Count = 0; Bytes = 0; LeftOut = $left } }
-    $id = (Get-Date).ToString('yyyyMMdd-HHmmss')
-    $dir = Join-Path $script:CCData 'plans'
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $plan = [pscustomobject]@{
-        Id = $id; Created = (Get-Date).ToUniversalTime().ToString('o'); Expires = (Get-Date).AddHours(1).ToUniversalTime().ToString('o')
-        Items = @($rows)
-    }
-    $file = Join-Path $dir ('plan-' + $id + '.json')
-    [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $plan -Depth 4), [Text.UTF8Encoding]::new($false))
+    if (-not $kept) { return [pscustomobject]@{ Command = $null; Count = 0; Bytes = 0; LeftOut = $left; PlanPath = $null; Rows = @() } }
+    $file = Save-CCPlan $rows
     [pscustomobject]@{
         # For PowerShell, which both terminals Context Cleaner opens run. Single quotes keep a dollar sign or backtick in a
         # folder name as text; inside double quotes PowerShell would expand it.
         Command = 'powershell -NoProfile -ExecutionPolicy Bypass -File ' + (ConvertTo-CCQuoted $MoverPath) + ' -Plan ' + (ConvertTo-CCQuoted $file)
-        Count = $kept.Count; Bytes = [long]($kept | Measure-Object Bytes -Sum).Sum; LeftOut = $left; PlanPath = $file
+        Count = $kept.Count; Bytes = [long]($kept | Measure-Object Bytes -Sum).Sum; LeftOut = $left; PlanPath = $file; Rows = $rows
     }
 }
 function ConvertTo-CCQuoted([string]$Text) { "'" + $Text.Replace("'", "''") + "'" }

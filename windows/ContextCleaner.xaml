@@ -436,7 +436,18 @@
         </DockPanel>
         <TextBlock x:Name="PageSubtitle" Style="{StaticResource Secondary}" Margin="32,62,24,12" VerticalAlignment="Top"/>
 
-        <Grid Grid.Row="1">
+        <DockPanel Grid.Row="1">
+        <!-- What an agent or script suggests removing, waiting for you. -->
+        <Border x:Name="ProposalBar" DockPanel.Dock="Top" Style="{StaticResource CardBox}" Padding="14,8" Margin="32,4,24,8" Visibility="Collapsed">
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+              <Button x:Name="ProposalDismiss" Content="Dismiss" Margin="12,0,8,0"/>
+              <Button x:Name="ProposalReview" Content="Review…" Style="{StaticResource AccentButton}"/>
+            </StackPanel>
+            <TextBlock x:Name="ProposalText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+          </DockPanel>
+        </Border>
+        <Grid>
           <!-- Overview -->
           <ScrollViewer x:Name="PageOverview" VerticalScrollBarVisibility="Auto" Padding="32,4,24,24">
             <StackPanel>
@@ -445,7 +456,10 @@
                 <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
                 <Border Style="{StaticResource CardBox}">
                   <DockPanel>
-                    <Button x:Name="OvGoFree" DockPanel.Dock="Bottom" Style="{StaticResource AccentButton}" Content="Open Free Up Space" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
+                      <Button x:Name="OvReview" Style="{StaticResource AccentButton}" Margin="0,0,8,0" Visibility="Collapsed" ToolTip="Checks each item again, then shows exactly what would go. Nothing moves until you choose to there."/>
+                      <Button x:Name="OvGoFree" Style="{StaticResource AccentButton}" Content="Scan Now"/>
+                    </StackPanel>
                     <StackPanel>
                       <TextBlock x:Name="OvBack" Style="{StaticResource Subtitle}" TextWrapping="Wrap"/>
                       <TextBlock x:Name="OvBackSub" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
@@ -580,7 +594,7 @@
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                   <TextBlock x:Name="FreeTicked" Style="{StaticResource Strong}" VerticalAlignment="Center" Margin="0,0,12,0"/>
                   <Button x:Name="FreeClear" Content="Clear" Margin="0,0,8,0"/>
-                  <Button x:Name="FreeMove" Style="{StaticResource AccentButton}" ToolTip="Moves the ticked items to the Recycle Bin after you confirm. Restore puts them back until you empty the bin. (Delete)"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock Text="Move to Recycle Bin"/></StackPanel></Button>
+                  <Button x:Name="FreeMove" Style="{StaticResource AccentButton}" ToolTip="Checks the ticked items, then shows exactly what would go. Nothing moves until you choose to there. (Delete)"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock Text="Review for the Recycle Bin…"/></StackPanel></Button>
                 </StackPanel>
                 <CheckBox x:Name="FreeAll" VerticalAlignment="Center" Margin="2,0,0,0"><TextBlock x:Name="FreeAllText"/></CheckBox>
               </DockPanel>
@@ -680,7 +694,7 @@
                     </StackPanel>
                   </DockPanel>
                   <WrapPanel Margin="0,10,0,0">
-                    <Button x:Name="InMove" Style="{StaticResource AccentButton}" Margin="0,0,6,6" Visibility="Collapsed" ToolTip="Moves this to the Recycle Bin after you confirm"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock x:Name="InMoveText" Text="Move to Recycle Bin"/></StackPanel></Button>
+                    <Button x:Name="InMove" Style="{StaticResource AccentButton}" Margin="0,0,6,6" Visibility="Collapsed" ToolTip="Checks this, then shows exactly what would go. Nothing moves until you choose to there."><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock x:Name="InMoveText" Text="Review for the Recycle Bin…"/></StackPanel></Button>
                     <Button x:Name="InWatch" Margin="0,0,6,6"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE890;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock x:Name="InWatchText" Text="Watch"/></StackPanel></Button>
                     <Button x:Name="InIgnore" Margin="0,0,6,6"><StackPanel Orientation="Horizontal"><TextBlock Text="&#xED1A;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0"/><TextBlock x:Name="InIgnoreText" Text="Ignore"/></StackPanel></Button>
                     <Button x:Name="InMore" Style="{StaticResource IconButton}" Content="&#xE712;" Margin="0,0,6,6" ToolTip="More actions" AutomationProperties.Name="More actions for this folder"/>
@@ -794,8 +808,11 @@
                                       </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                   </Expander.Template>
-                                  <TextBox Text="{Binding Lines, Mode=OneWay}" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Text2}"
-                                           FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap" Margin="64,0,14,12"/>
+                                  <StackPanel Margin="64,0,14,12">
+                                    <TextBox Text="{Binding Lines, Mode=OneWay}" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Text2}"
+                                             FontFamily="Cascadia Mono, Consolas" FontSize="12" TextWrapping="Wrap"/>
+                                    <Button Content="Put Back…" Tag="{Binding Record}" Visibility="{Binding PutBack}" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                                  </StackPanel>
                                 </Expander>
                               </Border>
                             </DataTemplate>
@@ -918,6 +935,7 @@
             </StackPanel>
           </ScrollViewer>
         </Grid>
+        </DockPanel>
 
         <!-- Status line -->
         <Border Grid.Row="2" BorderBrush="{DynamicResource Divider}" BorderThickness="0,1,0,0" Padding="32,8,24,10">
@@ -940,7 +958,7 @@
     <!-- One dialog, like Windows 11's: confirm a move, show its progress, then what happened. -->
     <Grid x:Name="Dialog" Grid.ColumnSpan="2" Visibility="Collapsed">
       <Border Background="#73000000"/>
-      <Border Background="{DynamicResource Menu}" BorderBrush="{DynamicResource MenuStroke}" BorderThickness="1" CornerRadius="8" MaxWidth="600" MinWidth="440" Margin="40" VerticalAlignment="Center" HorizontalAlignment="Center" KeyboardNavigation.TabNavigation="Cycle">
+      <Border Background="{DynamicResource Menu}" BorderBrush="{DynamicResource MenuStroke}" BorderThickness="1" CornerRadius="8" MaxWidth="700" MinWidth="440" Margin="40" VerticalAlignment="Center" HorizontalAlignment="Center" KeyboardNavigation.TabNavigation="Cycle">
         <Border.Effect><DropShadowEffect BlurRadius="32" ShadowDepth="8" Direction="270" Opacity="0.3" Color="Black"/></Border.Effect>
         <DockPanel>
           <Border DockPanel.Dock="Bottom" Background="{DynamicResource Subtle}" CornerRadius="0,0,8,8" Padding="24,16">
@@ -955,9 +973,10 @@
             <TextBlock x:Name="DialogBody" TextWrapping="Wrap" Foreground="{DynamicResource Text2}" Margin="0,8,0,0"/>
             <StackPanel x:Name="DialogWarnings" Margin="0,4,0,0"/>
             <ProgressBar x:Name="DialogProgress" Height="4" Margin="0,14,0,0" Visibility="Collapsed" Foreground="{DynamicResource Accent}" Background="{DynamicResource Divider}" BorderThickness="0"/>
-            <ScrollViewer x:Name="DialogScroll" MaxHeight="280" VerticalScrollBarVisibility="Auto" Margin="0,14,0,0">
+            <ScrollViewer x:Name="DialogScroll" MaxHeight="360" VerticalScrollBarVisibility="Auto" Margin="0,14,0,0">
               <StackPanel x:Name="DialogList"/>
             </ScrollViewer>
+            <CheckBox x:Name="DialogLooked" Margin="0,14,0,0" FontWeight="SemiBold" Visibility="Collapsed"/>
           </StackPanel>
         </DockPanel>
       </Border>

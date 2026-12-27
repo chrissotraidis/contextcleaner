@@ -33,7 +33,7 @@ struct MainView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
                     UpdateNotice()
-                    Label("Never deletes. You decide.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
+                    Label("Only you empty the Trash.", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             }
         } detail: {
@@ -104,6 +104,7 @@ struct MainView: View {
         .sheet(isPresented: $model.showingScanPlan) { ScanPlanView(model: model) }
         .sheet(isPresented: $model.showingElsewhere) { ElsewhereView(model: model) }
         .sheet(isPresented: $showingAccessHelp) { AccessHelp() }
+        .sheet(item: Binding(get: { model.review }, set: { if $0 == nil { model.closeReview() } })) { TrashReviewView(model: model, opened: $0) }
         .sheet(isPresented: Binding(get: { model.reportPreview != nil }, set: { if !$0 { model.reportPreview = nil } })) {
             ReportPreview(model: model, text: model.reportPreview ?? "")
         }
@@ -111,9 +112,9 @@ struct MainView: View {
             model.refreshVolume()
             model.checkScheduledPass()
         }
-        .onReceive(goneTimer) { _ in model.checkVanished() }
+        .onReceive(goneTimer) { _ in model.checkVanished(); model.loadProposals() }
         // Coming back from Terminal or Finder is when things have moved: check what's gone, and the Trash.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.checkVanished(); model.refreshTrash() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.checkVanished(); model.refreshTrash(); model.followTrash(); model.loadProposals() }
         .task {
             model.refreshTrash()
             // The first time, show what a scan reads and never does before anything is scanned.
@@ -212,11 +213,11 @@ struct MainView: View {
                     Spacer()
                     if model.locationFilter == .inside {
                         Button("List Them in Free Up Space") { model.showFreeUp(quietHours: 168) }.controlSize(.small)
-                            .help("Free Up Space lists each old item on its own, so you can tick them and copy one command")
+                            .help("Free Up Space lists each old item on its own, so you can tick them and review them together")
                     } else if !model.rows.isEmpty {
-                        // Selecting is how Folders gets a Trash command: the summary on the right has the Copy button.
+                        // Selecting is how Folders moves several at once: the summary on the right has the review button.
                         Button("Select All \(model.rows.count)") { model.selection = Set(model.rows.filter { !$0.gone }.map(\.id)) }.controlSize(.small)
-                            .help("Selects every folder shown. The panel on the right then copies one Move-to-Trash command for them (Shift-Command-C).")
+                            .help("Selects every folder shown. The panel on the right then reviews them together before anything moves.")
                     }
                     orderMenu
                     Menu {
@@ -242,8 +243,8 @@ struct MainView: View {
         let count = model.selection.count, summary = model.selectionSummary
         let single = count == 1 ? model.rows.first(where: { $0.id == model.selection.first })?.bytes : nil
         let size = summary.map { " · " + byteLabel($0.bytes) } ?? single.flatMap { $0 >= 0 ? " · " + byteLabel($0) : nil } ?? ""
-        let note = count == 0 ? "Tick folders to add up their sizes and copy one Move-to-Trash command. Shift-click ticks a range."
-            : count == 1 ? "Tick more to copy one command for all of them"
+        let note = count == 0 ? "Tick folders to add up their sizes and review them for the Trash. Shift-click ticks a range."
+            : count == 1 ? "Tick more to review them together"
             : summary.map { $0.unmeasured > 0 ? "folders inside others counted once · \($0.unmeasured) not scanned" : "folders inside others counted once" } ?? ""
         return HStack(spacing: 12) {
             Image(systemName: count == 0 ? "circle" : "checkmark.circle").foregroundStyle(count == 0 ? Color.secondary : Color.accentColor).accessibilityHidden(true)
@@ -382,7 +383,7 @@ struct MainView: View {
     }
     var folderTable: some View {
         Table(model.sortedRows(sortOrder), selection: Binding(get: { model.selection }, set: { tableSelect($0) }), sortOrder: $sortOrder) {
-            // A tick box per row, the same as Command-click: tick several, then copy one command from the right.
+            // A tick box per row, the same as Command-click: tick several, then review them from the right.
             TableColumn("") { row in
                 let isOn = model.selection.contains(row.id)
                 Toggle("Select \(row.name)", isOn: Binding(get: { isOn }, set: { on in
@@ -490,17 +491,15 @@ struct MainView: View {
                     let all = model.trashable(Array(model.selection), includeReview: true)
                     let lossless = Set(model.trashable(Array(model.selection)).paths)
                     let review = all.paths.filter { !lossless.contains($0) }
-                    let allBytes = all.paths.reduce(Int64(0)) { $0 + model.knownBytes($1) }
-                    TrashCopyButton(paths: all.paths, bytes: allBytes, prominent: true, shortcut: true,
-                                    confirm: trashConfirmation(count: all.paths.count, bytes: allBytes, review: review.count, reviewBytes: review.reduce(Int64(0)) { $0 + model.knownBytes($1) }))
+                    TrashButton(paths: all.paths, prominent: true)
                     let originals = model.selection.filter(isOriginals).count
                     let devices = all.paths.filter { model.simulatorID($0) != nil }.count
                     let things = devices == 0 ? "\(all.paths.count) \(all.paths.count == 1 ? "folder" : "folders")"
                         : devices == all.paths.count ? "\(devices) test \(devices == 1 ? "device" : "devices"), removed with Xcode's own tool"
                         : "\(all.paths.count) items, \(devices) of them test devices removed with Xcode's own tool"
                     let others = all.skipped - originals
-                    Text((all.paths.isEmpty ? "None of these can go in a Trash command."
-                         : (review.isEmpty ? "One command for \(things). Nothing is lost." : "One command for \(things), \(review.count) Review first, so it asks before copying."))
+                    Text((all.paths.isEmpty ? "None of these can go to the Trash."
+                         : (review.isEmpty ? "\(things.prefix(1).uppercased() + things.dropFirst()) can go. Nothing is lost." : "\(things.prefix(1).uppercased() + things.dropFirst()) can go, \(review.count) of them Review first."))
                             + (originals > 0 ? " Leaves out \(originals) ref \(originals == 1 ? "folder" : "folders"): files a project needs to build. Delete those yourself in Finder after looking inside." : "")
                             + (others > 0 ? " Leaves out \(others): folders inside others, ignored folders, and places you remove in their own apps"
                                + (model.selection.contains { vmDisk(in: $0, disks: model.vmDisks) != nil } ? ", such as a folder holding a virtual machine's drive." : ".") : ""))
@@ -593,7 +592,7 @@ struct MainView: View {
         }
         if !rows.isEmpty && model.section != .needsAttention {
             Divider()
-            Text("Select a folder to see what it is. Tick several to add up their sizes and copy one Move-to-Trash command for them.").font(.caption).foregroundStyle(.secondary)
+            Text("Select a folder to see what it is. Tick several to add up their sizes and review them for the Trash.").font(.caption).foregroundStyle(.secondary)
         }
     }
     func summaryRow(_ profile: FolderProfile, value: String, tint: Color) -> some View {
@@ -693,7 +692,7 @@ struct MainView: View {
         Divider()
         DisclosureGroup("What's inside", isExpanded: $showInside) { if showInside { contents(item).padding(.top, 8) } }.font(.headline)
         DisclosureGroup("Details", isExpanded: $showDetails) { if showDetails { details(item).padding(.top, 8) } }.font(.headline)
-        Text("Context Cleaner never deletes files. You choose what goes to the Trash.").font(.caption).foregroundStyle(.secondary)
+        Text("You choose what goes to the Trash. Context Cleaner never empties it.").font(.caption).foregroundStyle(.secondary)
     }
     /// Every simulator Xcode knows, with current size, last use and a verdict. Read from Xcode, so it's never stale.
     @ViewBuilder func simulatorDeviceList() -> some View {
@@ -909,35 +908,29 @@ struct MainView: View {
                 Section(dayTitle(day)) { ForEach(items) { cleanupRow($0) } }
             }
             if !empty.isEmpty {
-                Button(showEmptyCleanups ? "Hide the \(empty.count) copies that moved nothing" : "\(empty.count) more \(empty.count == 1 ? "copy" : "copies") moved nothing: everything in them was already gone or had changed. Show them") { showEmptyCleanups.toggle() }
+                Button(showEmptyCleanups ? "Hide the \(empty.count) that moved nothing" : "\(empty.count) more \(empty.count == 1 ? "cleanup" : "cleanups") moved nothing: everything in them was already gone or had changed. Show them") { showEmptyCleanups.toggle() }
                     .buttonStyle(.link).font(.callout)
             }
-        }.overlay { if list.isEmpty { ContentUnavailableView("No cleanups yet", systemImage: "trash", description: Text("When you copy a Move-to-Trash command, it shows up here: what was moved, what wasn't, and anything left out.")) } }
+        }.overlay { if list.isEmpty { ContentUnavailableView("No cleanups yet", systemImage: "trash", description: Text("Everything you move to the Trash shows up here, with what was left out and a way to put it back until you empty the Trash.")) } }
     }
     func cleanupRow(_ cleanup: Cleanup) -> some View {
         let inCommand = cleanup.items.count - cleanup.count(.leftOut)
-        let moved = cleanup.count(.moved)
+        let moved = cleanup.count(.moved), back = cleanup.count(.putBack)
+        let emptied = cleanup.items.filter { $0.emptied == true }.count
         let open = Date().timeIntervalSince(cleanup.copiedAt) < CleanerModel.TrashWatch.lifetime
         // "all" only when nothing was left out of the command.
         let all = cleanup.count(.leftOut) == 0 ? "all " : ""
-        let headline = inCommand == 0 ? "Nothing copied" : moved == inCommand ? "Moved \(moved == 1 ? "1 item" : all + "\(moved)") to the Trash" : "Moved \(moved) of \(inCommand) to the Trash"
+        let headline = inCommand == 0 ? "Nothing was moved" : moved == inCommand ? "Moved \(moved == 1 ? "1 item" : all + "\(moved)") to the Trash" : "Moved \(moved) of \(inCommand) to the Trash"
         var notes: [String] = []
-        if moved < inCommand { notes.append(open ? "\(inCommand - moved) waiting for the command" : "\(inCommand - moved) still in place") }
+        if back > 0 { notes.append("\(back) put back") }
+        if moved + back < inCommand { notes.append(open ? "\(inCommand - moved - back) waiting" : "\(inCommand - moved - back) still in place") }
+        if emptied > 0 { notes.append(emptied == moved ? "emptied from the Trash" : "\(emptied) emptied from the Trash") }
         if cleanup.count(.leftOut) > 0 { notes.append("\(cleanup.count(.leftOut)) left out when rechecked") }
         return DisclosureGroup {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(cleanup.items, id: \.path) { item in
-                    let status = cleanupStatus(item, open: open)
-                    HStack(spacing: 8) {
-                        Image(systemName: status.symbol).foregroundStyle(status.tint).frame(width: 16).accessibilityHidden(true)
-                        Text(model.displayName(item.path)).lineLimit(1).truncationMode(.middle)
-                        if let hint = locationHint(item.path) { Text(hint).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-                        Spacer(minLength: 8)
-                        Text(status.text).font(.caption).foregroundStyle(.secondary)
-                        Text(byteLabel(item.bytes)).monospacedDigit().frame(minWidth: 80, alignment: .trailing)
-                    }.font(.callout).frame(maxWidth: 820, alignment: .leading).help(item.path)
-                }
-            }.padding(.vertical, 6).padding(.leading, 26)
+            VStack(alignment: .leading, spacing: 8) {
+                CleanupItems(model: model, cleanup: cleanup)
+                if cleanup.items.filter(\.canPutBack).count > 1 { Button("Put All Back") { model.putBackItems(cleanup.id) }.controlSize(.small).disabled(model.puttingBack) }
+            }.frame(maxWidth: 900, alignment: .leading).padding(.vertical, 6).padding(.leading, 26)
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: inCommand > 0 && moved == inCommand ? "checkmark.circle" : moved > 0 ? "circle.lefthalf.filled" : "circle.dashed")
@@ -950,14 +943,6 @@ struct MainView: View {
                 if moved > 0 { Text(byteLabel(cleanup.bytes(.moved))).font(.callout).monospacedDigit().foregroundStyle(Color.stable) }
                 Text(cleanup.copiedAt.formatted(date: .omitted, time: .shortened)).font(.callout).foregroundStyle(.secondary).monospacedDigit().frame(minWidth: 72, alignment: .trailing)
             }.padding(.vertical, 4)
-        }
-    }
-    private func cleanupStatus(_ item: Cleanup.Item, open: Bool) -> (text: String, symbol: String, tint: Color) {
-        switch item.status {
-        case .moved: return ("Moved to the Trash", "checkmark.circle.fill", .stable)
-        case .notMoved: return ("Still in place", "circle", .caution)
-        case .leftOut: return ("Left out: " + (item.note ?? "rechecked").lowercased(), "minus.circle", .secondary)
-        case .waiting: return open ? ("Waiting for the command", "clock", .secondary) : ("Not confirmed", "questionmark.circle", .secondary)
         }
     }
     /// Saved scans grouped by day, newest first. Each row names what was scanned and the result.
@@ -1040,7 +1025,7 @@ struct MainView: View {
                 SettingsLink { Text("Change…").font(.caption) }.buttonStyle(.link)
                 Spacer()
                 // The last Trash command, in one line until it's done or it expires after an hour. History keeps every one.
-                if let watch = model.trashWatch, !watch.expired { TrashWatchStatus(watch: watch, busy: model.running || model.inspecting || model.discovering) { model.scanChangedAndCopy() } }
+                if let watch = model.trashWatch, !watch.expired { TrashWatchStatus(watch: watch) }
                 else { Text("\(model.discovery.profiles.count) folders known · \(model.records.count) scans saved").font(.caption).foregroundStyle(.secondary) }
             }
         }.padding(.horizontal, 16).padding(.bottom, 10)
@@ -1067,8 +1052,8 @@ func showAboutPanel() {
         if let link, let url = URL(string: link) { attributes[.link] = url }
         body.append(NSAttributedString(string: text, attributes: attributes))
     }
-    add("Finds the build output, caches, Codex worktrees and scratch folders filling your Mac, says what each one is and whether you'll miss it, and copies one Terminal command that moves what you pick to the Trash.\n")
-    add("It never deletes anything itself. No network, no accounts, no analytics.\n", color: .secondaryLabelColor)
+    add("Finds the build output, caches, Codex worktrees and scratch folders filling your Mac, says what each one is and whether you'll miss it, and moves what you approve to the Trash, where you can put it back.\n")
+    add("It never empties the Trash. No network, no accounts, no analytics.\n", color: .secondaryLabelColor)
     add("GitHub", link: "https://github.com/chrissotraidis/contextcleaner"); add("  ·  ")
     add("What's new", link: "https://github.com/chrissotraidis/contextcleaner/blob/main/docs/CHANGELOG.md"); add("  ·  ")
     add("Report a problem", link: "https://github.com/chrissotraidis/contextcleaner/issues/new/choose")
@@ -1241,7 +1226,7 @@ struct PolicyEditor: View {
             TextField("Only flag growth above (GiB)", text: $threshold)
             if !validThreshold { Text("Enter a number of GiB, or leave it blank.").font(.caption).foregroundStyle(Color.attention) }
             TextField("Notes", text: $value.note, axis: .vertical).lineLimit(3...6)
-            Text("Tags and notes are for you. Context Cleaner never deletes files.").font(.caption).foregroundStyle(.secondary)
+            Text("Tags and notes are for you. Context Cleaner never empties the Trash.").font(.caption).foregroundStyle(.secondary)
             HStack { Button("Cancel") { dismiss() }; Spacer(); Button("Save") {
                 value.tags = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                 value.growthThresholdBytes = Double(threshold).flatMap { $0.isFinite && $0 >= 0 && $0 < 1_000_000 ? Int64($0 * 1_073_741_824) : nil }
@@ -1250,7 +1235,16 @@ struct PolicyEditor: View {
         }.padding(24).frame(width: 500)
     }
 }
-@main struct ContextCleanerApp: App {
+/// Opens the window, or answers a command from an agent or script.
+@main enum Entry {
+    static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        guard let first = arguments.first, commandLineNames.contains(first) else { ContextCleanerApp.main(); return }
+        keepReadsLocal()
+        exit(MainActor.assumeIsolated { runCommandLine(arguments) })
+    }
+}
+struct ContextCleanerApp: App {
     @StateObject private var model = CleanerModel()
     init() {
         keepReadsLocal()
@@ -1345,20 +1339,11 @@ struct ReportPreview: View {
 /// After you copy a Move-to-Trash command: one line in the footer saying what's still waiting and what has left its place.
 struct TrashWatchStatus: View {
     let watch: CleanerModel.TrashWatch
-    /// Whether a scan can start now.
-    var busy = false
-    /// Scans again what was left out because it changed, then copies again.
-    var scanAgain: () -> Void = {}
     @AppStorage(terminalDefaultsKey) private var terminalID = ""
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
             Text(message).lineLimit(1).truncationMode(.tail)
-            let changed = watch.leftOut.values.filter { $0 == .changed }.count
-            if changed > 0 && watch.moved.isEmpty {
-                Button("Scan \(changed == 1 ? "It" : "These \(changed)") Again and Copy") { scanAgain() }.buttonStyle(.link).disabled(busy)
-                    .help("Scans only the folders \(changed == 1 ? "it's" : "they're") in, then copies the command again for everything you ticked")
-            }
             if watch.done { Button("Open Trash") { openTrash() }.buttonStyle(.link) }
             else if !watch.paths.isEmpty && watch.moved.isEmpty {
                 let terminal = chosenTerminal(terminalID)
@@ -1388,7 +1373,7 @@ struct TrashWatchStatus: View {
     /// "Left out 2: 1 changed since the scan, 1 open in an app."
     private var leftOutText: String {
         let groups = Dictionary(grouping: watch.leftOut.values, by: { $0 })
-        let parts = [LeftOut.gameFiles, .originals, .tooBigToCheck, .unreadable, .changed, .open, .gone, .unsafe, .unchecked].compactMap { reason in groups[reason].map { "\($0.count) \(reason.rawValue.lowercased())" } }
+        let parts = [LeftOut.gameFiles, .originals, .linked, .device, .tooBigToCheck, .unreadable, .changed, .open, .gone, .unsafe, .unchecked].compactMap { reason in groups[reason].map { "\($0.count) \(reason.rawValue.lowercased())" } }
         return "Left out \(watch.leftOut.count): " + parts.joined(separator: ", ") + "."
     }
 }

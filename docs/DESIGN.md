@@ -88,9 +88,19 @@ Five sizes, always used the same way. No fixed point sizes; system text styles o
 
 ### Voice
 
-Short, human and specific. Every number gets a subject and a time. No paragraph longer than two lines by default; anything longer goes behind a disclosure or popover. Commands are verbs in Title Case. The deletion sentence stays verbatim: **"Context Cleaner never deletes files. You decide, in Finder."**
+Short, human and specific. Every number gets a subject and a time. No paragraph longer than two lines by default; anything longer goes behind a disclosure or popover. Commands are verbs in Title Case. Say what the app does: it moves what you approved to the Trash, and you empty it.
+
+### Moving things (0.31)
+
+- **One way out.** Every route (Free Up Space, Folders, the Overview, an agent's suggestion) ends at the same review sheet. Nothing moves without it.
+- **The review shows what passed the check just now,** not what was ticked. Full paths, never shortened.
+- **What needs a look comes first,** and the button waits until you say you've looked. What loses nothing needs no extra step.
+- **What stays is listed with its reason,** so a missing item is never a mystery.
+- **Every move offers its undo in the same place,** and again in History.
 
 ---
+- **Lead with what comes back.** The Overview's total is the space you'd really get, by kind, biggest first. Copies that share data on disk count once, and only when the last one goes. Row sizes stay the folder's own size; when the two differ, the review says so.
+- **A copy is only a copy while nobody worked in it.** A PadMint test build loses nothing when git shows no changes, commits or stashes in its source or in any git copy inside it. Git is asked again at the review and at the move.
 
 ## Archive: 0.7–0.8 rules
 
@@ -190,7 +200,7 @@ Use the native toolbar material and grouping. Keep content backgrounds quiet; ap
 ## 0.28: what can't come back is never in a command
 
 - **Game files by what they are.** Disc images and ROMs are recognized by file type and size (32 KiB or more each, the smallest real ROM; a .cue sheet with a track beside it, and the track with it), wherever they sit: generated, work, sources and artifacts folders hold them as often as ref does. A folder holding them is Review first, "Holds game files", and never offered whole; items inside are offered one by one, marked and never ticked for you.
-- **Look again before copying.** Every ticked item, except what a tool owns and makes again (caches, DerivedData, a finished PadMint player check) and simulators, is walked at any depth just before its command is copied, four at a time. Game files or a ref-style folder leave it out, and so does a walk that can't finish in time or can't read a folder.
+- **Look again before copying.** Every ticked item, except what a tool owns and makes again (caches, DerivedData, a finished PadMint player check in the temporary folder) and simulators, is walked at any depth just before its command is copied, four at a time. Game files or a ref-style folder leave it out, and so does a walk that can't finish in time or can't read a folder.
 - **A name counts only where it means something.** Inside folders tools fill (node_modules, fetched and vendored dependencies, tests, .NET's obj, CMakeFiles, a library's docs/reference), ref, refs and reference are the tools' own names, so they don't hold a build folder back. Game files count everywhere.
 - **Found where each platform looks.** Windows counts ref-style folders during the scan, since its window makes a plan without walking and the mover walks. The Mac finds them in the walk before copying, and says so beside what was left out.
 - **Not broken, private.** Folders macOS keeps private are counted apart from folders that couldn't be read, in orange, as needing Full Disk Access.

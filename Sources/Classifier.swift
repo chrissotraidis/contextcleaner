@@ -25,6 +25,8 @@ struct Classifier {
             assign(.temporary, "Claude Code scratch · " + project, "Claude Code", "Scratchpads Claude Code sessions wrote for this project: build trees, downloads and test copies. Nothing keeps them.", "A session still running may need its folder. One nothing has used for 3 days is done.")
         } else if let temporary = Coverage.temporaryFolder, containsPath(temporary, path) {
             assign(.temporary, path == temporary ? "Temporary files" : url.lastPathComponent, "Apps and tools", "Work files apps and command-line tools left in your temporary folder: build trees, traces, unpacked downloads.", "Nothing keeps temporary files. macOS itself clears ones nothing has used for 3 days.")
+        } else if isPlayerCheck(url.lastPathComponent) {
+            assign(.temporary, url.lastPathComponent, "PadMint", "A test build PadMint made to check a release the way players get it: a copy of the game's source, the tools and the build.", "Running PadMint's player check again makes a new one. Your game files and the project itself are elsewhere and stay.")
         } else if isWorktreeFolder(path) {
             assign(.workspace, url.lastPathComponent, "Codex worktree", "A copy of a project Codex made for one task. Its commits belong to the main repository; build output and files git doesn't track exist only here.", "Uncommitted changes and files git doesn't track are lost with it. Committed work stays in the main repository.")
         } else if readMetadata, isCodexMadeHomeFolder(path, home: home) {

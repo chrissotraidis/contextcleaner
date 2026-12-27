@@ -512,15 +512,17 @@ func isOriginals(_ path: String) -> Bool {
     guard !path.contains("/.git/"), !path.hasSuffix("/.git") else { return false }
     return originalsRoots.contains { root in
         guard let range = path.range(of: root) else { return false }
-        return path[range.upperBound...].split(separator: "/").dropFirst().contains { originalsNames.contains($0.lowercased()) }
+        // Inside a PadMint test build, ref is what PadMint downloaded into its copy of the source, not what you supplied.
+        return path[range.upperBound...].split(separator: "/").dropFirst().prefix { !isPlayerCheck(String($0)) }.contains { originalsNames.contains($0.lowercased()) }
     }
 }
 /// A folder in a project that has a ref folder (or references, original…) directly inside it. Read from disk.
-func containsOriginals(_ path: String) -> Bool {
+func containsOriginals(_ path: String, home: String = NSHomeDirectory()) -> Bool {
     guard originalsRoots.contains(where: { path.contains($0) }) else { return false }
     return originalsNames.contains { name in
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path + "/" + name, isDirectory: &isDirectory) && isDirectory.boolValue
+        // A link to a ref folder holds nothing itself, and a worktree's copy of its checkout's ref folder isn't the only one.
+        var st = stat()
+        return lstat(path + "/" + name, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR && !keptInCheckout(path + "/" + name, home: home, thorough: false)
     }
 }
 /// A name that says it's build output: Xcode's DerivedData under a task's own name, or a build folder. Rebuilt by building.
@@ -530,13 +532,85 @@ func looksLikeBuildOutput(_ name: String) -> Bool {
 }
 /// The folder PadMint's scripts/player-check.sh makes for each run: padmint-player-check.XXXXXX.
 func isPlayerCheck(_ name: String) -> Bool { name.hasPrefix("padmint-player-check.") }
-/// The player-check folders in a temporary folder, each scanned on its own. Together they can hold millions of files,
-/// more than one scan of the temporary folder reads; it then shows no size and nothing inside.
-func playerCheckFolders(in root: String) -> [String] {
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
-    return names.filter(isPlayerCheck).sorted().map { root + "/" + $0 }.filter { path in
-        var st = stat(); return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+/// The player-check folders in a folder, each scanned on its own. Together they can hold millions of files, more than one
+/// scan of the temporary folder reads; it then shows no size and nothing inside. A release's private folder keeps them a
+/// few levels down (release-1.0/verification/padmint-player-check.…), so depth says how far to look. Links, .git and
+/// packages aren't followed, nor is a check itself, and the look stops after limit folders.
+func playerCheckFolders(in root: String, depth: Int = 1, limit: Int = 20_000) -> [String] {
+    var found: [String] = [], level = [root], read = 0
+    for _ in 0..<depth {
+        var next: [String] = []
+        for folder in level {
+            read += 1
+            guard read <= limit, let cursor = try? BulkCursor(folder, top: nil) else { continue }
+            while let entry = try? cursor.next() {
+                guard entry.isDirectory, !entry.isLink, !entry.isMountPoint else { continue }
+                if isPlayerCheck(entry.name) { found.append(folder + "/" + entry.name) }
+                else if entry.name != ".git", !packageFolderNames.contains(entry.name.lowercased()) { next.append(folder + "/" + entry.name) }
+            }
+        }
+        level = next
     }
+    return found.sorted()
+}
+/// The PadMint player check a path is, or sits in.
+func playerCheckHolding(_ path: String) -> String? {
+    let parts = path.components(separatedBy: "/")
+    return parts.firstIndex(where: isPlayerCheck).map { parts[...$0].joined(separator: "/") }
+}
+/// What only this player check holds, in a few words: edits or commits in its copy of the game's source or in a git copy
+/// inside that, or items PadMint doesn't make. Nil when there's nothing: running the check again makes all of it again.
+/// Read-only git.
+func onlyInPlayerCheck(_ path: String) -> String? {
+    let made: Set<String> = ["padmint", "source", "out", "catalog-check", ".DS_Store"]
+    guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else { return "It couldn't be read" }
+    if let extra = names.filter({ !made.contains($0) }).sorted().first { return "Holds \(extra), which PadMint doesn't make" }
+    guard names.contains("source") else { return nil }
+    let source = path + "/source", copies = gitCopies(in: source)
+    // Without its own .git, git would answer for the project around it.
+    guard copies.first == source else { return "Its source isn't a git copy" }
+    var edits = 0
+    for copy in copies {
+        guard let status = gitOutput(copy, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], timeout: 20),
+              let log = gitOutput(copy, ["log", "-g", "--format=%gs"]), let stash = gitOutput(copy, ["stash", "list"]) else { return "Git didn't answer about its source" }
+        // Cloning and checking out leave a line each in git's own log; anything else was made here.
+        if !stash.isEmpty || log.split(separator: "\n").contains(where: { !$0.hasPrefix("clone:") && !$0.hasPrefix("checkout:") }) { return "Commits or stashes were made in its source" }
+        edits += changedItems(status).filter { item in
+            // A deleted file or a link holds nothing here.
+            var st = stat(); return lstat(copy + "/" + item, &st) == 0 && (st.st_mode & S_IFMT) != S_IFLNK
+        }.count
+    }
+    return edits == 0 ? nil : "\(edits) \(edits == 1 ? "file was" : "files were") changed or added in its source"
+}
+/// The paths in git status --porcelain -z. gitOutput trims its output, so the first entry may miss its leading space.
+func changedItems(_ status: String) -> [String] {
+    status.split(separator: "\u{0}").enumerated().map { index, entry in
+        let c = Array(entry.prefix(3))
+        return String(entry.dropFirst(index == 0 && c.count == 3 && c[1] == " " && c[2] != " " ? 2 : 3))
+    }
+}
+/// A git copy and the ones inside it, a few folders down: what a build downloaded beside its source.
+func gitCopies(in root: String, depth: Int = 4, limit: Int = 5_000) -> [String] {
+    var found: [String] = [], level = [root], read = 0
+    for _ in 0...depth {
+        var next: [String] = []
+        for folder in level {
+            read += 1
+            guard read <= limit, let cursor = try? BulkCursor(folder, top: nil) else { continue }
+            while let entry = try? cursor.next() {
+                // A linked .git belongs to a copy that's somewhere else.
+                if entry.name == ".git" { if !entry.isLink { found.append(folder) } }
+                else if entry.isDirectory, !entry.isLink, !entry.isMountPoint, entry.name != "node_modules" { next.append(folder + "/" + entry.name) }
+            }
+        }
+        level = next
+    }
+    return found
+}
+/// A player check in the temporary folder, which asks to be deleted. One kept in a project's private folder is still
+/// looked through for game files, since someone may have put their own there.
+func isTemporaryPlayerCheck(_ path: String, _ category: FolderCategory) -> Bool {
+    category == .temporary && isPlayerCheck((path as NSString).lastPathComponent) && path.hasPrefix("/private/") && !originalsRoots.contains { path.contains($0) }
 }
 /// Whether the check before copying looks through an item for game files and ref-style folders. It leaves alone what
 /// a tool owns and makes again: download and install caches, debug files, Xcode's DerivedData, and a finished PadMint
@@ -545,7 +619,7 @@ func playerCheckFolders(in root: String) -> [String] {
 func looksThroughForGameFiles(_ path: String, folder: FolderMeasurement?) -> Bool {
     guard let folder else { return true }
     if [.packageCache, .installCache, .debugSymbols].contains(folder.profile.category) || folder.profile.path.contains("/DerivedData") { return false }
-    return !(folder.profile.category == .temporary && isPlayerCheck((path as NSString).lastPathComponent))
+    return !isTemporaryPlayerCheck(path, folder.profile.category)
 }
 /// Disc images and cartridge ROMs, and the data files of games that ship them (Diablo's .mpq, Doom's .wad, Duke's .grp):
 /// what you supply to build a port, and can't download again. Ambiguous kinds such as .bin, .zip or .pak aren't here.
@@ -593,7 +667,7 @@ private let gameCheckSkips: Set<FolderCategory> = [.simulator, .appData, .histor
 /// like the caches: the check before copying doesn't look through them either.
 func holdsGameFiles(_ m: FolderMeasurement) -> Bool {
     m.state == .measured && !gameCheckSkips.contains(m.profile.category) && !m.profile.path.contains("/DerivedData")
-        && !(m.profile.category == .temporary && isPlayerCheck((m.profile.path as NSString).lastPathComponent)) && gameFiles(m) != nil
+        && !isTemporaryPlayerCheck(m.profile.path, m.profile.category) && gameFiles(m) != nil
 }
 /// For a folder whose game files can all be had again: which they are, for its card.
 func gameCopyNote(_ release: GameRelease) -> String {
@@ -647,14 +721,15 @@ func inBuildOutput(_ path: String, of project: String) -> Bool {
 /// A .cue sheet counts with a track (.bin, .img) beside it. A folder that can't be read says so: what's in it can't be promised.
 /// With kept, game files that can be had again don't count: see lookForGames.
 func gameDataInside(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval = 25, kept: KeptGameFiles? = nil) -> GameCheck {
-    lookForGames(path, limit: limit, seconds: seconds, kept: kept).check
+    lookForGames(path, limit: limit, seconds: seconds, kept: kept, thorough: true).check
 }
 /// The look gameDataInside makes, with what it found. Without kept, every game file and ref-style folder counts, and the
 /// first ref-style folder ends the look. With kept, a game file doesn't count when it sits in build output of a project
 /// whose ref folder stays (building makes it again), or when a ref folder in ~/GitHub or ~/Developer holds a byte-for-byte
 /// copy of it, outside what is being moved. A project's own ref folder always counts, except inside build output, where
 /// it's a build's copy. A ref-style folder anywhere else, such as an app's GameData in a backup, is judged by its game files.
-func lookForGames(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval = 25, kept: KeptGameFiles? = nil) -> (check: GameCheck, release: GameRelease) {
+/// A worktree's ref folder whose every file is in the checkout it came from is a copy too; thorough compares its bytes.
+func lookForGames(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval = 25, kept: KeptGameFiles? = nil, thorough: Bool = false) -> (check: GameCheck, release: GameRelease) {
     var st = stat()
     guard lstat(path, &st) == 0 else { return (.none, GameRelease()) }
     let name = (path as NSString).lastPathComponent
@@ -734,7 +809,8 @@ func lookForGames(_ path: String, limit: Int = 3_000_000, seconds: TimeInterval 
             let inBuild = level.inBuild || (project != nil && isBuildFolderName(entry.name))
             if originalsNames.contains(lower), !refNameIsNoise(lower, inPackages: level.inPackages, parent: leaf(level.path)), holdsBack(child, inBuild: inBuild) {
                 // Without kept, the first one settles it. With kept, the look goes on so every other item inside is judged too.
-                guard kept != nil else { return (.found("a \(entry.name) folder"), GameRelease(uncovered: [child])) }
+                guard let kept else { return (.found("a \(entry.name) folder"), GameRelease(uncovered: [child])) }
+                if keptInCheckout(child, home: kept.home, thorough: thorough) { continue }
                 refFolders.append(child); continue
             }
             do { stack.append(Level(cursor: try BulkCursor(child, top: nil), path: child, inPackages: level.inPackages || packageFolderNames.contains(lower), inBuild: inBuild)) }
@@ -882,8 +958,9 @@ func freesNothing(_ m: FolderMeasurement) -> Advice? {
 /// Why a folder was left out of a Trash command when it was rechecked.
 /// Each reads after a count: "2 changed since the scan". Not allowed: a link, a protected place or a name with control
 /// characters. Not checked: macOS didn't let Context Cleaner see which files apps have open, so nothing was copied.
-enum LeftOut: String, Codable, Equatable { case changed = "Changed since the scan", open = "Open in an app", gone = "Already gone", unsafe = "Not allowed in a command", unchecked = "Not checked for open files", originals = "Holds files a project needs to build",
-    gameFiles = "Holds game files or a ref folder", tooBigToCheck = "Too big to check for game files", unreadable = "Holds a folder that can't be read" }
+enum LeftOut: String, Codable, Equatable { case changed = "Changed since the scan", open = "Open in an app", gone = "Already gone", unsafe = "Not one Context Cleaner moves", unchecked = "Not checked for open files", originals = "Holds files a project needs to build",
+    gameFiles = "Holds game files or a ref folder", tooBigToCheck = "Too big to check for game files", unreadable = "Holds a folder that can't be read",
+    linked = "Another project links to it", device = "Xcode deletes test devices for good" }
 /// Re-reads folders just before a Trash command is copied. A folder is left out if it's gone, if an app has a file
 /// open in it, or if it or anything inside it changed after the scan saw it. Metadata only.
 func recheck(_ items: [(path: String, seen: Date?)], open: [ProcessEvidence]?, slack: TimeInterval = 60) -> (ready: [String], leftOut: [String: LeftOut]) {
@@ -918,7 +995,7 @@ func recheck(_ items: [(path: String, seen: Date?)], open: [ProcessEvidence]?, s
     return (ready, leftOut)
 }
 /// The newest change anywhere inside a folder, read in batches like a scan: links, other disks, Finder's .DS_Store
-/// files and the folder's own .git (as in a scan, a tool running git isn't use) don't count, and a folder's own date is
+/// files and any .git (as in a scan, a tool running git isn't use) don't count, and a folder's own date is
 /// ignored when a .DS_Store written then explains it. Stops after limit
 /// entries or the time allowance; the folders still open then count by their own dates, which move whenever an entry
 /// is added or removed.
@@ -951,7 +1028,7 @@ func newestChange(_ path: String, own: stat, limit: Int = 200_000, seconds: Time
             break
         }
         if entry.name == ".DS_Store" { stack[stack.count - 1].store = entry.modifiedSeconds; continue }
-        if stack.count == 1 && entry.name == ".git" { continue }
+        if entry.name == ".git" { continue }
         if entry.isDirectory, !entry.isLink, !entry.isMountPoint, entry.device == own.st_dev, stack.count < 64 {
             let inner: BulkCursor?
             do { inner = try folder(stack[stack.count - 1].cursor.path + "/" + entry.name) } catch { return .distantFuture }
@@ -1052,7 +1129,7 @@ func advice(for m: FolderMeasurement, policy: LocationPolicy, devices: [String: 
     // and each item is walked again for game files just before a command is copied.
     if holdsGameFiles(m), games?.released != true, let found = gameFiles(m) {
         let again = games.map { $0.complete ? $0.copies + $0.built : 0 } ?? 0
-        var games = Advice(verdict: .check, reason: "Holds \(found). Game files don't download again, so a Trash command never takes this whole folder; items inside without game files can go."
+        var games = Advice(verdict: .check, reason: "Holds \(found). Game files don't download again, so this whole folder never goes to the Trash; items inside without game files can go."
                            + (again > 0 ? " \(again) of the game files are copies of ones kept in a ref folder, or build output made from one, and hold nothing back." : ""),
                            howTo: "Open it in Finder. If you have another copy of the game files, delete what you don't need yourself.", command: nil, lastUsed: m.latestModifiedAt)
         games.short = "Holds game files"
@@ -1319,7 +1396,7 @@ private func ruleAdvice(for m: FolderMeasurement, policy: LocationPolicy, device
         return Advice(verdict: .check, reason: "Context Cleaner doesn't recognize this folder.", howTo: "Look inside before removing anything.", command: nil, lastUsed: m.latestModifiedAt)
     case .temporary:
         if path == Coverage.temporaryFolder || path == Coverage.claudeScratch { return Advice(verdict: .check, reason: "Your temporary folder, where apps and command-line tools leave work files. Don't remove the folder itself; apps write here all the time.", howTo: "Remove the items inside that nothing has used for 3 days. Free up space lists them.", command: nil, lastUsed: m.latestModifiedAt) }
-        if isPlayerCheck(URL(fileURLWithPath: path).lastPathComponent) { return Advice(verdict: .rebuild, reason: "A PadMint player check. PadMint's scripts/player-check.sh makes one for each run and asks you to delete it when you're done; running the check again makes a new one.", howTo: trash, command: nil, lastUsed: m.latestModifiedAt) }
+        if isPlayerCheck(URL(fileURLWithPath: path).lastPathComponent) { return Advice(verdict: .rebuild, reason: "A test build PadMint made to check a release the way players get it: its own copy of the game's source, the tools and the build. PadMint asks you to delete it when you're done; running the check again makes a new one.", howTo: trash, command: nil, lastUsed: m.latestModifiedAt) }
         if containsPath(Coverage.claudeScratch, path) {
             if let idle, idle >= 3 { return Advice(verdict: .safe, reason: "Scratchpads from Claude Code sessions nothing has used for \(Int(idle)) days. Those sessions are done, and nothing else keeps these files.", howTo: trash, command: nil, lastUsed: m.latestModifiedAt) }
             return Advice(verdict: .check, reason: "Scratchpads from Claude Code sessions, changed \(ageText(m.latestModifiedAt, now: now)). A session still running may need them.", howTo: "Wait until nothing has used it for 3 days, or until you've closed those sessions, then move it to the Trash.", command: nil, lastUsed: m.latestModifiedAt)
@@ -1564,7 +1641,7 @@ struct Suggestion: Identifiable, Equatable {
     var owner: String? = nil
     /// Why it's listed and what removing it costs, in a sentence or two, for the row's details.
     var detail: String? = nil
-    /// The newest change the scan saw in it. A Trash command leaves it out if it has changed since.
+    /// The newest change the scan saw in it. It stays if it has changed since.
     var seen: Date? = nil
     /// When it was last used, if that's known better than its newest change (Xcode's date for a simulator). For Oldest first.
     var used: Date? = nil
@@ -1614,21 +1691,6 @@ func ordered(_ items: [Suggestion], _ order: FreeUpOrder) -> [Suggestion] {
         return x == y ? a.bytes > b.bytes : x < y
     }
 }
-/// Copying this many items, or this much, in one command asks once first.
-let trashConfirmCount = 20
-let trashConfirmBytes: Int64 = 100 << 30
-/// What to ask, in place, before copying one Trash command; nil copies straight away. It asks when the command includes
-/// Review first items, which may hold the only copy of something, or when it's big.
-func trashConfirmation(count: Int, bytes: Int64, review: Int, reviewBytes: Int64) -> String? {
-    let big = count >= trashConfirmCount || bytes >= trashConfirmBytes
-    guard review > 0 || big else { return nil }
-    let size = "\(count) \(count == 1 ? "item" : "items"), \(byteLabel(bytes))"
-    if review > 0 {
-        let part = "\(review) Review first (\(byteLabel(reviewBytes)))"
-        return (review == count ? "\(size), all Review first." : "\(size), including \(part).") + " Each may hold the only copy of something. Copy anyway?"
-    }
-    return "\(size) in one command. Nothing is lost, but builds and downloads take time to come back. Copy anyway?"
-}
 /// "20 hours", "3 days", "2 weeks": how long something has sat untouched.
 func quietText(_ seconds: TimeInterval) -> String {
     let hours = Int(seconds / 3600), days = Int(seconds / 86400)
@@ -1651,6 +1713,12 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
     // Folders measured on their own, and the folders holding them: judged on their own, never again as an item inside another.
     var measuredWithin: Set<String> = []
     for m in items { var p = m.profile.path; while p.count > 1 && measuredWithin.insert(p).inserted { p = (p as NSString).deletingLastPathComponent } }
+    // A folder holding PadMint test builds is offered item by item: the builds lose nothing, and the rest may.
+    var holdsChecks: Set<String> = []
+    for m in items where isPlayerCheck((m.profile.path as NSString).lastPathComponent) {
+        var p = (m.profile.path as NSString).deletingLastPathComponent
+        while p.count > 1 && holdsChecks.insert(p).inserted { p = (p as NSString).deletingLastPathComponent }
+    }
     for m in sorted {
         let path = m.profile.path
         // Apps always have files open somewhere in the temporary folder; there, only the items they hold are left out.
@@ -1677,7 +1745,7 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
         // Once the look through it has finished, what's known to hold the rest isn't listed: a command would leave it out.
         let known = gameCopies[path].flatMap { $0.complete ? $0 : nil }
         let games = holdsGameFiles(m) && known?.released != true
-        let itemize = itemized.contains(path) || games
+        let itemize = itemized.contains(path) || games || (!worktree && !temporary && holdsChecks.contains(path))
         // Safe answers already say how long it's been unused. They follow Untouched for too: a week means nothing used this week.
         if a.verdict == .safe && !irreplaceable && !itemize {
             if lastUse.map({ now.timeIntervalSince($0) >= quiet }) ?? true { add(.safe, a.short.isEmpty ? "Nothing lost" : a.short, age: worktree) }
@@ -1691,7 +1759,7 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
         // A player check scanned on its own: listed whole once Untouched for has passed and no app has it open. Nothing
         // inside one is offered piece by piece; a check still running may need all of it.
         if temporary && isPlayerCheck(URL(fileURLWithPath: path).lastPathComponent) {
-            if isQuiet && !itemize && m.processes.isEmpty { add(.rebuild, "Finished PadMint player check") }
+            if isQuiet && !itemize && m.processes.isEmpty { add(a.verdict, a.verdict == .rebuild ? "Finished PadMint test build" : a.short) }
             continue
         }
         if isQuiet && !itemize {
@@ -1731,7 +1799,7 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
             let age = child.modifiedAt.map { "untouched " + quietText(now.timeIntervalSince($0)) }
             if isCheck(child.name) {
                 found.append(Suggestion(path: child.path, name: child.name, place: "Inside " + m.profile.displayName, bytes: child.bytes, cost: .rebuild,
-                                        why: (["Finished PadMint player check"] + [age].compactMap { $0 }).joined(separator: " · "), owner: path,
+                                        why: (["Finished PadMint test build"] + [age].compactMap { $0 }).joined(separator: " · "), owner: path,
                                         detail: "A copy of a game PadMint made to check a release the way players get it. Running the check again makes a new one.", seen: child.modifiedAt))
                 continue
             }
@@ -1754,7 +1822,7 @@ func suggestions(_ items: [FolderMeasurement], advice: (FolderMeasurement) -> Ad
             let codexMade = m.profile.associatedApp == codexHomeApp
             let label = mayHoldGames ? "May hold game files" : backup ? "Looks like a backup" : temporary ? "Temporary item" : buildLike ? "Old build inside" : codexMade ? "Left by a Codex task" : !rebuildable ? "Old item inside" : [.packageCache, .installCache].contains(m.profile.category) ? "Old download inside" : "Old build inside"
             let cost: Verdict = oldTemporary ? .safe : (rebuildable || buildLike) && !backup ? .rebuild : .check
-            let means = mayHoldGames ? "The folder it's in holds game files. Just before a command is copied, this item is looked through and left out if it holds any."
+            let means = mayHoldGames ? "The folder it's in holds game files. Before anything moves, this item is looked through, and it stays if it holds any."
                 : namedBackup ? "Its name says it's a backup or save, so it may be the only copy."
                 : backup ? "It's in a folder of backups, so it may be the only copy."
                 : oldTemporary ? "A work file in your temporary folder that nothing has used for days. Nothing keeps these."
@@ -1924,11 +1992,16 @@ func readRepoBackup(_ root: String) -> RepoBackup {
     }
     // Codex copies inputs git ignores (ref/, private/, downloaded libraries) into each worktree. A copy that matches
     // the main repository's file for file isn't the only one.
-    var unkept = status?.unkeptIgnored ?? [], copied: [String] = []
+    // A link holds nothing itself: what it leads to stays where it is.
+    var unkept = (status?.unkeptIgnored ?? []).filter { item in
+        var link = stat()
+        return lstat(root + "/" + (item.hasSuffix("/") ? String(item.dropLast()) : item), &link) != 0 || (link.st_mode & S_IFMT) != S_IFLNK
+    }
+    var copied: [String] = []
     if let main {
         copied = unkept.filter { item in
             let relative = item.hasSuffix("/") ? String(item.dropLast()) : item
-            return sameFiles(root + "/" + relative, main + "/" + relative)
+            return containedFiles(root + "/" + relative, in: main + "/" + relative)
         }
         unkept.removeAll { copied.contains($0) }
     }
@@ -1940,34 +2013,45 @@ func readRepoBackup(_ root: String) -> RepoBackup {
 /// Whether two files or folders hold the same files with the same sizes. Metadata only; Finder's .DS_Store files don't count.
 /// Gives up, answering no, past the file limit or if any part of either can't be read (an iCloud-only folder included).
 func sameFiles(_ a: String, _ b: String, limit: Int = 20_000) -> Bool {
-    func listing(_ root: String) -> [String: Int64]? {
+    guard let left = fileSizes(a, limit: limit), let right = fileSizes(b, limit: limit) else { return false }
+    return left == right
+}
+/// Whether everything in a is also in b, in the same place with the same size. b may hold more. Metadata only; gives up as sameFiles does.
+func containedFiles(_ a: String, in b: String, limit: Int = 20_000) -> Bool {
+    guard let files = fileSizes(a, limit: limit) else { return false }
+    return files.allSatisfy { relative, size in
         var st = stat()
-        guard lstat(root, &st) == 0 else { return nil }
-        switch st.st_mode & S_IFMT {
-        case S_IFREG: return ["": Int64(st.st_size)]
-        case S_IFDIR: break
-        default: return nil
-        }
-        // Folders count too (-2), so an empty folder doesn't match a missing one.
-        var files: [String: Int64] = [:], pending = [""]
-        while let folder = pending.popLast() {
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.isEmpty ? root : root + "/" + folder) else { return nil }
-            for name in names where !name.hasSuffix(".DS_Store") {
-                guard files.count < limit else { return nil }
-                let relative = folder.isEmpty ? name : folder + "/" + name
-                var entry = stat()
-                guard lstat(root + "/" + relative, &entry) == 0 else { return nil }
-                switch entry.st_mode & S_IFMT {
-                case S_IFREG: files[relative] = Int64(entry.st_size)
-                case S_IFDIR: files[relative] = -2; pending.append(relative)
-                default: files[relative] = -1
-                }
+        guard lstat(relative.isEmpty ? b : b + "/" + relative, &st) == 0 else { return size == -2 }
+        switch st.st_mode & S_IFMT { case S_IFREG: return size == Int64(st.st_size); case S_IFDIR: return size == -2; default: return false }
+    }
+}
+/// Every entry in a file or folder by its place in it: a file's size, or -2 for a folder and -1 for anything else, such as a link.
+/// Nil past the limit or when any part can't be read.
+func fileSizes(_ root: String, limit: Int = 20_000) -> [String: Int64]? {
+    var st = stat()
+    guard lstat(root, &st) == 0 else { return nil }
+    switch st.st_mode & S_IFMT {
+    case S_IFREG: return ["": Int64(st.st_size)]
+    case S_IFDIR: break
+    default: return nil
+    }
+    // Folders count too, so an empty folder doesn't match a missing one.
+    var files: [String: Int64] = [:], pending = [""]
+    while let folder = pending.popLast() {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.isEmpty ? root : root + "/" + folder) else { return nil }
+        for name in names where !name.hasSuffix(".DS_Store") {
+            guard files.count < limit else { return nil }
+            let relative = folder.isEmpty ? name : folder + "/" + name
+            var entry = stat()
+            guard lstat(root + "/" + relative, &entry) == 0 else { return nil }
+            switch entry.st_mode & S_IFMT {
+            case S_IFREG: files[relative] = Int64(entry.st_size)
+            case S_IFDIR: files[relative] = -2; pending.append(relative)
+            default: files[relative] = -1
             }
         }
-        return files
     }
-    guard let left = listing(a), let right = listing(b) else { return false }
-    return left == right
+    return files
 }
 
 // MARK: - Inside big opaque folders

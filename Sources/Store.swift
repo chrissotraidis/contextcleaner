@@ -45,8 +45,18 @@ struct PreferencesEvent: Codable { var date: Date; var id: String; var value: Pr
 struct MigrationReceipt: Codable { var digest: String; var importedAt: Date; var snapshotCount: Int }
 /// One Trash command you copied, and what became of each item in it. Saved as a new file each time it changes.
 struct Cleanup: Codable, Identifiable, Equatable {
-    enum Status: String, Codable { case waiting, moved, notMoved, leftOut }
-    struct Item: Codable, Equatable { var path: String; var bytes: Int64; var status: Status; var note: String? = nil }
+    enum Status: String, Codable { case waiting, moved, notMoved, leftOut, putBack }
+    struct Item: Codable, Equatable {
+        var path: String; var bytes: Int64; var status: Status; var note: String? = nil
+        /// Where the app moved it, so it can put exactly this back. Nil for a command you ran yourself.
+        var trashed: [Trashed]? = nil
+        /// Set once the Trash no longer holds it.
+        var emptied: Bool? = nil
+        /// For a worktree: its folder and the repository to tell once it's gone for good.
+        var worktree: String? = nil
+        var repository: String? = nil
+        var canPutBack: Bool { status == .moved && emptied != true && trashed?.isEmpty == false }
+    }
     var id: String
     var copiedAt: Date
     var updatedAt: Date
@@ -60,7 +70,7 @@ final class AppendStore {
     private(set) var warnings: [String] = []
     init(root: URL) throws {
         self.root = root
-        for folder in ["scans", "preferences", "imports", "discoveries", "capacity", "cleanups", "trash-lists", "elsewhere"] {
+        for folder in ["scans", "preferences", "imports", "discoveries", "capacity", "cleanups", "trash-lists", "elsewhere", "proposals"] {
             try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
         }
     }
@@ -130,6 +140,16 @@ final class AppendStore {
     }
     func elsewhereSnapshots() -> [ElsewhereSnapshot] {
         decodeAll("elsewhere", as: ElsewhereSnapshot.self, label: "Everything else look").sorted { $0.date < $1.date }
+    }
+    /// Saves what an agent or script suggests, as a new file.
+    func append(_ proposal: Proposal) throws { try writeNew(encoder.encode(proposal), to: root.appendingPathComponent("proposals/\(proposal.id).json")) }
+    /// Marks a suggestion as dealt with, with an empty file beside it. The suggestion itself is kept.
+    func finishProposal(_ id: String) throws { try writeNew(Data(), to: root.appendingPathComponent("proposals/\(id).done")) }
+    /// Suggestions still waiting for you, newest first.
+    func proposals() -> [Proposal] {
+        files("proposals").compactMap { try? JSONDecoder().decode(Proposal.self, from: Data(contentsOf: $0)) }
+            .filter { UUID(uuidString: $0.id) != nil && !FileManager.default.fileExists(atPath: root.appendingPathComponent("proposals/\($0.id).done").path) }
+            .sorted { $0.at > $1.at }
     }
     /// Saves the paths of a long Trash command as a new file, for the command to read. Returns its path.
     func saveTrashList(_ id: String, _ paths: [String]) throws -> String {

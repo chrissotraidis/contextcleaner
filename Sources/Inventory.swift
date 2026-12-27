@@ -79,6 +79,10 @@ struct Inventory {
         // Big folders git ignores (agent artifacts, downloaded references, build-macos): read-only git, a few at a time.
         let ignored = parallelMap(repositoriesFound) { cancellation.stopped ? [] : largeIgnoredFolders($0) }
         for folders in ignored { for p in folders { add(p) } }
+        // PadMint player checks kept with a release's private files, a few folders down.
+        let work = Set(ignored.flatMap { $0 } + codexTaskFolders(home: home) + paths.filter { $0.hasPrefix(home + "/.codex/") && !isWorktreeFolder($0) })
+        let nested = parallelMap(work.filter { !hasAncestor(in: work.subtracting([$0]), $0) && !preferences.excluded($0) }.sorted()) { cancellation.stopped ? [] : playerCheckFolders(in: $0, depth: 5) }
+        for folders in nested { for p in folders { add(p) } }
         // Folders Codex tasks made right in your home folder: release checks, device backups, test runs.
         for p in codexMadeHomeFolders(home: home) { add(p) }
         // Folders Codex tasks left right in ~/.codex, and a task's work in its visualization folder.
@@ -199,8 +203,12 @@ final class BulkCursor {
         let privateSize: Int64?
         /// APFS: the clone family a file belongs to; clones of one file share it. 0 when unknown.
         let cloneID: UInt64
+        /// APFS: how many files share this one's data, itself included. 0 when unknown.
+        let cloneCount: Int
     }
     let path: String
+    /// Inside a .git folder, where dates say git ran, not that anyone worked.
+    let inGit: Bool
     var top: String?
     /// Running totals for the top-level child this directory sits under, when that child is kept in the summary.
     var box: ChildBox?
@@ -210,9 +218,10 @@ final class BulkCursor {
     private var cursor: UnsafeMutableRawPointer
     private var remaining = 0
     private var finished = false
-    /// Asks for each file's private size and clone family too, until a volume that doesn't know them refuses.
-    private var extended = true
-    private static func request(extended: Bool) -> attrlist {
+    /// Asks for each file's private size and clone family too (1), and how many share it (2), until a volume or an older
+    /// macOS that doesn't know them refuses.
+    private var extended = 2
+    private static func request(extended: Int) -> attrlist {
         var a = attrlist()
         a.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         a.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_DEVID)
@@ -220,11 +229,12 @@ final class BulkCursor {
         a.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS) | attrgroup_t(ATTR_DIR_ALLOCSIZE) | attrgroup_t(ATTR_DIR_DATALENGTH)
         a.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_ALLOCSIZE) | attrgroup_t(ATTR_FILE_DATALENGTH)
         // With FSOPT_ATTR_CMN_EXTENDED, forkattr asks for extended common attributes.
-        if extended { a.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE) | attrgroup_t(ATTR_CMNEXT_CLONEID) }
+        if extended > 0 { a.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE) | attrgroup_t(ATTR_CMNEXT_CLONEID) }
+        if extended > 1 { a.forkattr |= attrgroup_t(ATTR_CMNEXT_CLONE_REFCNT) }
         return a
     }
     init(_ path: String, top: String?, box: ChildBox? = nil) throws {
-        self.path = path; self.top = top; self.box = box
+        self.path = path; self.top = top; self.box = box; inGit = path.hasSuffix("/.git") || path.contains("/.git/")
         let fd = retryingInterrupted { Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         self.fd = fd
@@ -236,10 +246,10 @@ final class BulkCursor {
         if remaining == 0 {
             guard !finished else { return nil }
             var request = Self.request(extended: extended)
-            var count = retryingInterrupted { getattrlistbulk(fd, &request, buffer, capacity, extended ? UInt64(FSOPT_ATTR_CMN_EXTENDED) : 0) }
-            if count < 0 && errno == EINVAL && extended {
-                extended = false; request = Self.request(extended: false)
-                count = retryingInterrupted { getattrlistbulk(fd, &request, buffer, capacity, 0) }
+            var count = retryingInterrupted { getattrlistbulk(fd, &request, buffer, capacity, extended > 0 ? UInt64(FSOPT_ATTR_CMN_EXTENDED) : 0) }
+            while count < 0 && errno == EINVAL && extended > 0 {
+                extended -= 1; request = Self.request(extended: extended)
+                count = retryingInterrupted { getattrlistbulk(fd, &request, buffer, capacity, extended > 0 ? UInt64(FSOPT_ATTR_CMN_EXTENDED) : 0) }
             }
             if count < 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             if count == 0 { finished = true; return nil }
@@ -272,9 +282,11 @@ final class BulkCursor {
         var privateSize: Int64?, cloneID: UInt64 = 0
         if returned.forkattr & attrgroup_t(ATTR_CMNEXT_PRIVATESIZE) != 0 { privateSize = p.loadUnaligned(as: Int64.self); p += 8 }
         if returned.forkattr & attrgroup_t(ATTR_CMNEXT_CLONEID) != 0 { cloneID = p.loadUnaligned(as: UInt64.self); p += 8 }
+        var cloneCount = 0
+        if returned.forkattr & attrgroup_t(ATTR_CMNEXT_CLONE_REFCNT) != 0 { cloneCount = Int(p.loadUnaligned(as: UInt32.self)); p += 4 }
         return Entry(name: name, isDirectory: isDirectory, isRegular: isRegular, isLink: type == UInt32(VLNK.rawValue), isMountPoint: mountPoint,
                      device: device, modifiedSeconds: Int(modified.tv_sec), fileID: fileID, linkCount: linkCount, allocated: allocated, logical: logical,
-                     privateSize: privateSize, cloneID: cloneID)
+                     privateSize: privateSize, cloneID: cloneID, cloneCount: cloneCount)
     }
 }
 /// The space a volume has in use, or nil when it can't be read. No folder is ever shown bigger than this.
@@ -416,6 +428,15 @@ struct TreeMeasure {
             let newCopy = sharedCounted.insert(copy.finalize()).inserted
             return own + (newFamily && newCopy ? entry.allocated - own : 0)
         }
+        // What removing the folder gives back: each file's own bytes, and shared ones once every copy is inside.
+        var ownBytes: Int64 = 0, families: [UInt64: SharedCopies] = [:]
+        func tally(_ entry: BulkCursor.Entry) {
+            guard entry.isRegular, let own = entry.privateSize, own >= 0, own < entry.allocated, entry.cloneID != 0, entry.cloneCount > 1 else { ownBytes += entry.allocated; return }
+            ownBytes += own
+            var family = families[entry.cloneID] ?? SharedCopies(id: entry.cloneID, bytes: 0, here: 0, all: entry.cloneCount)
+            family.here += 1; family.bytes = max(family.bytes, entry.allocated - own)
+            families[entry.cloneID] = family
+        }
         func incomplete(_ reason: String) -> FolderMeasurement {
             result(.limited, diagnostic: "\(reason) after \(entries.formatted()) entries. Partial sizes are withheld. Measure a smaller child folder or run a manual scan with its larger allowance.")
         }
@@ -460,9 +481,10 @@ struct TreeMeasure {
                 childMap[name] = box
             }
             let size = occupied(entry)
-            // Git's own folder changes whenever any tool runs git (a fetch, a lock file); that isn't using the project.
-            // Commits count from git's own dates.
-            let counts = top != ".git"
+            tally(entry)
+            // Git's own folder, at any depth, changes whenever any tool runs git (a fetch, a status, a lock file); that
+            // isn't using the project. Commits count from git's own dates.
+            let counts = !cursor.inGit && name != ".git"
             if let box {
                 box.bytes += size
                 if !entry.isDirectory { box.files += 1 }
@@ -501,6 +523,11 @@ struct TreeMeasure {
         if let used = usedSpace(on: profile.path) { bytes = min(bytes, used) }
         var measured = result(.measured, bytes, logical, files, latest, diagnostic: notes.isEmpty ? nil : notes.joined(separator: " "))
         measured.cloudOnlyFolders = cloudOnly > 0 ? cloudOnly : nil
+        let whole = families.values.filter { $0.here >= $0.all }.reduce(Int64(0)) { $0 + $1.bytes }
+        measured.ownBytes = min(ownBytes + whole, bytes)
+        // Small ones are left out: a scan keeps a few thousand at most, and what's left out never counts as coming back.
+        let open = families.values.filter { $0.here < $0.all && $0.bytes >= 1 << 20 }.sorted { $0.bytes == $1.bytes ? $0.id < $1.id : $0.bytes > $1.bytes }.prefix(2_000)
+        measured.sharedCopies = open.isEmpty ? nil : Array(open)
         return measured
     }
 }

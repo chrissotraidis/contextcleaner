@@ -57,14 +57,14 @@ struct GeneralSettings: View {
                 }
                 Button("How It Works…") { showingAccessHelp = true }.buttonStyle(.link)
             } header: { Text("Permission") } footer: {
-                Text("Optional. Context Cleaner only reads, either way. After turning it on in System Settings, quit and reopen Context Cleaner.").font(.caption).foregroundStyle(.secondary)
+                Text("Optional. A scan only reads, either way. After turning it on in System Settings, quit and reopen Context Cleaner.").font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Picker(selection: Binding(get: { chosenTerminal(terminalID).id }, set: { terminalID = $0 })) {
                     ForEach(installedTerminals) { Text($0.name).tag($0.id) }
                 } label: { Label("Open commands in", systemImage: "terminal") }
             } header: { Text("Terminal") } footer: {
-                Text("After you copy a Move-to-Trash command, the Open button beside Copy opens this app. You paste with Command-V and press Return; Context Cleaner never runs the command. If macOS asks every time whether \(chosenTerminal(terminalID).name) may access data from other apps, turn on Full Disk Access for \(chosenTerminal(terminalID).name) in System Settings › Privacy & Security, and it stops asking.")
+                Text("For commands you copy instead of moving items here, such as removing Xcode's test devices. You paste with Command-V and press Return; Context Cleaner never runs the command. If macOS asks every time whether \(chosenTerminal(terminalID).name) may access data from other apps, turn on Full Disk Access for \(chosenTerminal(terminalID).name) in System Settings › Privacy & Security, and it stops asking.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -72,7 +72,7 @@ struct GeneralSettings: View {
                     Text("Match System").tag("System"); Text("Light").tag("Light"); Text("Dark").tag("Dark")
                 } label: { Label("Appearance", systemImage: "circle.lefthalf.filled") }.pickerStyle(.segmented)
             } footer: {
-                Text("Context Cleaner never deletes files; you choose what goes to the Trash. \(model.records.count) \(model.records.count == 1 ? "scan" : "scans") and \(model.capacity.count) disk \(model.capacity.count == 1 ? "reading" : "readings") are saved on this Mac.").font(.caption).foregroundStyle(.secondary)
+                Text("You choose what goes to the Trash; Context Cleaner never empties it. \(model.records.count) \(model.records.count == 1 ? "scan" : "scans") and \(model.capacity.count) disk \(model.capacity.count == 1 ? "reading" : "readings") are saved on this Mac.").font(.caption).foregroundStyle(.secondary)
             }
             UpdateSettings()
         }.formStyle(.grouped)
@@ -361,7 +361,7 @@ struct ScanPlanView: View {
                     fact("doc.text.magnifyingglass", "Reads", "The names, sizes and last-changed dates of files in the places above, plus a few small metadata files such as git's pointers and Ollama's manifests. It doesn't read what's in your files, except a game file (a disc image or ROM) with a file of the same size in a project's ref folder, which it reads to see if the two are the same. It leaves iCloud files that aren't downloaded in iCloud.")
                     fact("terminal", "Runs, read-only", "git (status, log, rev-list and similar) in project folders, to see what's committed and pushed, with no fetch. lsof, to see which apps have files open. xcrun simctl list, for simulators.")
                     fact("internaldrive", "Saves", "Paths, sizes and dates, on this Mac only, in ~/Library/Application Support/Context Cleaner.")
-                    fact("hand.raised", "Never touches", "Your files are never changed, moved or deleted, and nothing about them goes over the network. The only network use is a daily check of GitHub for a newer Context Cleaner, which you can turn off in Settings. The Trash commands it copies run only when you paste them.")
+                    fact("hand.raised", "Never deletes", "Scanning changes nothing, and nothing about your files goes over the network. Nothing moves until you've reviewed it and chosen Move to Trash. Context Cleaner never deletes a file or empties the Trash; you do. The only network use is a daily check of GitHub for a newer Context Cleaner, which you can turn off in Settings.")
                     fact("lock", "Asks", "macOS may ask before it reads other apps' data or your Documents; the scan waits for your answer. Full Disk Access, in Settings, skips the questions.")
                     Text("Steps: it looks for new folders in these places, measures each one, four at a time, then compares with the last scan and updates every answer. Only these places, not your whole disk. You can stop at any time.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

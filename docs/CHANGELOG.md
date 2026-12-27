@@ -2,6 +2,22 @@
 
 What changed in each release. Each version's [validation record](validation) says what was checked, and on what.
 
+## 0.31.0 and Windows 0.2.0 (built, not published)
+
+One review, then the app moves it to the Trash. You empty the Trash. On the Mac and on Windows.
+
+- **Move to Trash, from the app.** No command to paste. Context Cleaner checks every item, shows exactly what will go (name, full path, size, what it is, what removing it costs), and moves what you approve. Review first items come first and ask you to confirm you've looked. What stays, and why, is at the end. Copy as Command is still there.
+- **Checked three times.** At the scan, before the review, and right before each item moves. New reasons to stay: something else has taken the reviewed item's place, or another project links into it.
+- **Put Back.** One item or a whole cleanup, right after the move or later from History, until you empty the Trash. It never replaces anything. A git worktree that is put back works as before.
+- **The Overview says what you'd get back.** On the Mac, "Get 236 GiB back and lose nothing", with free space now and after, the biggest kinds in order, and a review for each kind or for all of it. A long review is grouped the same way, each group with its own tick box.
+- **Old PadMint test builds are found where releases keep them (Mac).** `padmint-player-check.*` folders were only found in the temporary folder. The ones kept in a project's `private` folder held it back instead, because their downloaded `ref` folder looked like your own game files. Each is now scanned on its own and is Rebuildable, unless git shows changes, commits or stashes in its source, or it holds something PadMint doesn't make: then it's Review first and says why. A game file inside with no kept copy still keeps it in place.
+- **Space that comes back, not sizes added up (Mac).** Builds made from each other share data on disk: eight test builds of 206 GiB give back about 89. The Overview, Free Up Space and the review now count shared data once, and only when its last copy goes.
+- **Running git isn't using a folder (Mac).** Dates in a `.git` folder at any depth no longer count, so a `git status` in a copy inside a folder doesn't make it look used today.
+- **Agents can suggest, and only that.** `scan`, `list`, `propose` and `status`, from the app's own program on the Mac (on Windows, `scan` is `ContextCleaner.ps1 -Scan`) and `Agent.ps1` on Windows. Only items the app offers are accepted, and a suggestion goes through the same checks and review. Fixed rules decide everything; no model is used.
+- **A worktree's own ref folder no longer holds it back when it's a copy.** If every file in it is byte for byte the same in the project's main checkout, the worktree can go. One different or missing file and it stays.
+- **Windows: nothing too big for the Recycle Bin is moved.** Windows deletes such an item for good, so it now stays, with the reason. Each drive's own bin is checked.
+- Validation: 543 checks on the Mac and 164 on Windows. See the [validation record](validation/Final%20validation%200.31.0.md).
+
 ## 0.30.1
 
 Reconciles 0.28.0–0.30.0 with `main` and brings both sets of fixes together.

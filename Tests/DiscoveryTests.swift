@@ -298,6 +298,9 @@ import Foundation
             guard clonefile(payload, sonic + "/" + copy, 0) == 0 else { preconditionFailure("Cannot clone the fixture payload") }
         }
         runGit(["-C", sonic, "init", "-q"])
+        // 0.31: PadMint test builds kept with a release's files, a few folders down; not ones inside a package.
+        let kept = sonic + "/docs/artifacts/release-1.0/verification/padmint-player-check.Ab12Cd"
+        for path in [kept + "/source/ref/upstream", sonic + "/docs/artifacts/node_modules/padmint-player-check.Zz99Yy"] { try fm.createDirectory(atPath: path, withIntermediateDirectories: true) }
         let sonicProfiles = Inventory.discover(home: sonicHome, preferences: Preferences()).profiles
         guard let artifacts = sonicProfiles.first(where: { $0.path == sonic + "/docs/artifacts" }), let buildMac = sonicProfiles.first(where: { $0.path == sonic + "/build-macos" }) else {
             preconditionFailure("big folders git ignores were not discovered")
@@ -308,6 +311,14 @@ import Foundation
         let artifactsMiB = (measuredArtifacts.allocatedBytes ?? 0) >> 20, buildMiB = (measuredBuild.allocatedBytes ?? 0) >> 20
         check(measuredArtifacts.state == .measured && artifactsMiB >= 195 && artifactsMiB < 260 && buildMiB >= 195 && buildMiB < 260,
               "a 200 MB file and three APFS clones of it measure about 200 MB, not 800 MB (measured \(artifactsMiB) and \(buildMiB) MiB)")
+        let testBuilds = sonicProfiles.filter { isPlayerCheck(($0.path as NSString).lastPathComponent) }
+        check(testBuilds.map(\.path) == [kept] && testBuilds[0].category == .temporary && testBuilds[0].project == "sonicpad", "a PadMint test build kept in a release folder is found and scanned on its own")
+        // Clones give their space back only when the last one goes.
+        let bothFolders = [artifacts.path: measuredArtifacts, buildMac.path: measuredBuild]
+        let freedMiB = { (paths: [String]) in freedBytes(paths.map { ($0, bothFolders[$0]?.allocatedBytes ?? 0) }) { bothFolders[$0] } >> 20 }
+        check(measuredArtifacts.sharedCopies?.first.map { $0.here == 4 && $0.all == 7 } == true && freedMiB([artifacts.path]) < 5 && freedMiB([buildMac.path]) < 5 && (195..<260).contains(freedMiB([artifacts.path, buildMac.path])),
+              "folders sharing APFS clones give nothing back alone and the file's size once together (\(freedMiB([artifacts.path])) and \(freedMiB([artifacts.path, buildMac.path])) MiB)")
+        check(freedBytes([("/x", 7)]) { _ in nil } == 7, "an item no scan measured this way counts its size")
         var sonicProject = readProjectActivity(sonic)
         sonicProject.ignored = ignoredByGit(sonic, paths: [artifacts.path, buildMac.path])
         let artifactsAdvice = advice(for: measuredArtifacts, policy: LocationPolicy(), devices: [:], project: sonicProject)

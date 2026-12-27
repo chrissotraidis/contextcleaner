@@ -385,6 +385,11 @@ import Foundation
         let gitMeasure = TreeMeasure.measure(Classifier.profile(path: gitFixture.path, home: "/Users/x", readMetadata: false), preferences: Preferences(), cancellation: Cancellation(), activity: [], activityAvailable: false)
         check(gitMeasure.state == .measured && gitMeasure.latestModifiedAt.map { abs($0.timeIntervalSince(longAgo)) < 5 } == true,
               "a tool running git in a project, which changes its .git folder, doesn't count as using the project")
+        // The same for a git copy inside it.
+        try? FileManager.default.createDirectory(at: gitFixture.appendingPathComponent("vendor/lib/.git"), withIntermediateDirectories: true)
+        for path in ["vendor/lib", "vendor", ""] { try? FileManager.default.setAttributes([.modificationDate: longAgo], ofItemAtPath: gitFixture.appendingPathComponent(path).path) }
+        let nestedMeasure = TreeMeasure.measure(Classifier.profile(path: gitFixture.path, home: "/Users/x", readMetadata: false), preferences: Preferences(), cancellation: Cancellation(), activity: [], activityAvailable: false)
+        check(nestedMeasure.latestModifiedAt.map { abs($0.timeIntervalSince(longAgo)) < 5 } == true, "nor does running git in a copy inside it")
         check(recheck([(gitFixture.path, longAgo)], open: []).ready == [gitFixture.path],
               "the recheck before copying uses the same rule, so a git repository isn't left out as changed because git ran in it")
         var freshSize = aged("/Users/x/GitHub/fresh/build", .workspace, hours: 30), oldSize = freshSize
@@ -594,7 +599,7 @@ import Foundation
         check(suggestions([checks], advice: checkAdvice, gone: [], quiet: 3 * 86400, now: now).isEmpty,
               "under 3 days, a player check untouched for 2 hours isn't listed: Untouched for has no exceptions")
         let checkList = suggestions([checks], advice: checkAdvice, gone: [], quiet: 3600, now: now)
-        check(checkList.map(\.name) == ["padmint-player-check.Ab12Cd", "build-tmp"] && checkList[0].cost == .rebuild && checkList[0].why == "Finished PadMint player check · untouched 2 hours",
+        check(checkList.map(\.name) == ["padmint-player-check.Ab12Cd", "build-tmp"] && checkList[0].cost == .rebuild && checkList[0].why == "Finished PadMint test build · untouched 2 hours",
               "under an hour, a finished player check is listed as Rebuildable; one still running and one held open aren't")
         // 0.27.1: with 53 checks the temporary folder passed a million entries and showed nothing, so each check is
         // scanned on its own and judged the same way.
@@ -604,13 +609,23 @@ import Foundation
         liveCheck.contents = FolderContents(children: [ChildSummary(name: "tools", directory: true, identity: "7", bytes: 5 * gib, files: 9, modifiedAt: now.addingTimeInterval(-9 * 3600))],
                                             fileTypes: [], listedChildren: 1, retainedLimit: 512, omittedEntries: 0)
         let ownList = suggestions([ownCheck, liveCheck], advice: checkAdvice, gone: [], quiet: 3600, now: now)
-        check(ownList.map(\.name) == ["padmint-player-check.Own03"] && ownList[0].cost == .rebuild && ownList[0].why == "Finished PadMint player check · untouched 2 hours",
+        check(ownList.map(\.name) == ["padmint-player-check.Own03"] && ownList[0].cost == .rebuild && ownList[0].why == "Finished PadMint test build · untouched 2 hours",
               "a player check scanned on its own is listed whole as Rebuildable; one an app holds open isn't, and nothing inside it is offered")
         check(suggestions([ownCheck], advice: checkAdvice, gone: [], quiet: 3 * 86400, now: now).isEmpty, "a player check scanned on its own follows Untouched for")
         let checkRoot = NSTemporaryDirectory() + "cc-overview-fixture-" + UUID().uuidString
         for name in ["padmint-player-check.Ab12Cd", "padmint-player-check.Zz99Yy", "other-folder"] { try? FileManager.default.createDirectory(atPath: checkRoot + "/" + name, withIntermediateDirectories: true) }
         FileManager.default.createFile(atPath: checkRoot + "/padmint-player-check.log", contents: Data())
         check(playerCheckFolders(in: checkRoot) == [checkRoot + "/padmint-player-check.Ab12Cd", checkRoot + "/padmint-player-check.Zz99Yy"], "discovery finds each player-check folder in a temporary folder, and no file or other folder")
+        // 0.31: one kept in a release's folder is judged the same way, and the folder around it isn't offered whole.
+        var releaseFolder = item("/Users/x/GitHub/a/private/release-1.0", .workspace, 60 * gib); releaseFolder.latestModifiedAt = now.addingTimeInterval(-9 * 86400)
+        releaseFolder.contents = FolderContents(children: [ChildSummary(name: "verification", directory: true, identity: "8", bytes: 40 * gib, files: 9, modifiedAt: now.addingTimeInterval(-9 * 86400)),
+                                                     ChildSummary(name: "phone.avd", directory: true, identity: "9", bytes: 20 * gib, files: 9, modifiedAt: now.addingTimeInterval(-9 * 86400))],
+                                          fileTypes: [], listedChildren: 2, retainedLimit: 512, omittedEntries: 0)
+        var keptCheck = item(releaseFolder.profile.path + "/verification/padmint-player-check.Kept05", .temporary, 25 * gib); keptCheck.latestModifiedAt = now.addingTimeInterval(-9 * 86400)
+        let releaseList = suggestions([releaseFolder, keptCheck], advice: checkAdvice, gone: [], quiet: 3 * 86400, now: now)
+        check(releaseList.map(\.name) == ["padmint-player-check.Kept05", "phone.avd"] && releaseList.map(\.cost) == [.rebuild, .check],
+              "a test build in a release folder is Rebuildable; what's beside it is listed item by item, Review first")
+        check(playerCheckHolding(keptCheck.profile.path + "/source/x") == keptCheck.profile.path && playerCheckHolding(releaseFolder.profile.path) == nil, "an item inside a test build is known to be in it")
         // 0.25.1: Safe to remove folders follow Untouched for too, by their last use.
         let safeCache = aged("/Users/x/Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas/com.x.app", .installCache, hours: 24 * 9, gib: 6)
         let safeNow = suggestions([safeCache], advice: checkAdvice, gone: [], quiet: 7 * 86400, now: now)
@@ -690,14 +705,6 @@ import Foundation
               "Safe to remove and Rebuildable both lose nothing; Review first doesn't")
         check(lossless.kind == "Build output" && finished.kind == "Not needed again" && oldTemp.kind == "Temporary item" && look.kind == "Left by a Codex task",
               "each item's kind is the first words of why it's listed, and whole folders that are safe group as Not needed again")
-        check(trashConfirmation(count: 3, bytes: 12 * gib, review: 0, reviewBytes: 0) == nil, "a small command of things that lose nothing copies straight away")
-        let bigAsk = trashConfirmation(count: 51, bytes: 198 * gib, review: 0, reviewBytes: 0)
-        check(bigAsk?.hasPrefix("51 items, 198 GiB in one command.") == true && bigAsk?.hasSuffix("Copy anyway?") == true, "selecting a lot (51 items) asks once, with the count and size")
-        check(trashConfirmation(count: 1, bytes: 120 * gib, review: 0, reviewBytes: 0) != nil && trashConfirmation(count: 19, bytes: 99 * gib, review: 0, reviewBytes: 0) == nil,
-              "100 GiB or 20 items asks; just under both doesn't")
-        let mixedAsk = trashConfirmation(count: 2, bytes: 3 * gib, review: 1, reviewBytes: gib)
-        check(mixedAsk == "2 items, 3 GiB, including 1 Review first (1 GiB). Each may hold the only copy of something. Copy anyway?", "any Review first item asks, however small the command")
-        check(trashConfirmation(count: 2, bytes: 3 * gib, review: 2, reviewBytes: 3 * gib)?.hasPrefix("2 items, 3 GiB, all Review first.") == true, "a command of only Review first items says so")
         // Security: commands you paste. Every name is quoted so the shell reads it as text, whatever it holds.
         func shellEcho(_ shell: String, _ script: String) -> String {
             let process = Process(), pipe = Pipe()
@@ -903,7 +910,7 @@ import Foundation
         put("GitHub/proj/ref/Game.z64", 7); put("GitHub/proj/build/macos/Game.z64", 9)
         put(".codex/private/keptBackups/app1/GameData/Game.z64", 7); put(".codex/private/keptBackups/app1/notes.txt", 1)
         put(".codex/private/keptBackups/app2/Other.z64", 8)
-        put(".codex/worktrees/proj-x/build/Game.z64", 9); put(".codex/worktrees/proj-x/ref/Game.z64", 7)
+        put(".codex/worktrees/proj-x/build/Game.z64", 9); put(".codex/worktrees/proj-x/ref/Game.z64", 8)
         put("GitHub/loose/build/Game.z64", 9)
         FileManager.default.createFile(atPath: keptHome + "/.codex/worktrees/proj-x/.git", contents: Data("gitdir: \(keptHome)/GitHub/proj/.git/worktrees/proj-x\n".utf8))
         let kept = KeptGameFiles(home: keptHome); kept.refresh()
@@ -918,7 +925,7 @@ import Foundation
               "build output of a project whose ref folder stays can go, in the project and in its Codex worktrees")
         check(gameDataInside(keptHome + "/.codex/worktrees/proj-x", kept: kept) == .found("a ref folder") && gameDataInside(keptHome + "/GitHub/proj", kept: kept) == .found("a ref folder")
               && gameDataInside(keptHome + "/GitHub/proj/ref/Game.z64", kept: kept) != .none,
-              "a project's own ref folder, and a whole project or worktree holding one, are never moved")
+              "a project's own ref folder, and a whole project or worktree holding one with anything of its own, are never moved")
         check(gameDataInside(keptHome + "/GitHub/loose/build", kept: kept) == .found("1 game ROM (.z64)"), "build output of a project with no ref folder still holds its game files back")
         var backupFolder = item(keptBackups, .backup, 2 * gib); backupFolder.latestModifiedAt = sixtyDaysAgo
         backupFolder = withTypes(backupFolder, [(".z64", 1 << 20)], children: [ChildSummary(name: "app1", directory: true, identity: "1", bytes: gib, modifiedAt: sixtyDaysAgo),
@@ -972,6 +979,9 @@ import Foundation
               && looksThroughForGameFiles("/Users/x/GitHub/a/padmint-player-check.Ab12Cd", folder: item("/Users/x/GitHub/a", .workspace, gib))
               && !looksThroughForGameFiles("/Users/x/.npm/_cacache", folder: cacheWithIso) && looksThroughForGameFiles("/Users/x/anything", folder: nil),
               "the check before copying looks through everything except what a tool owns and makes again: caches, and a finished PadMint player check in the temporary folder")
+        // 0.31: in a project, a test build's ref folder is PadMint's download; the project's own still isn't, even around one.
+        check(!isOriginals("/Users/x/GitHub/a/private/padmint-player-check.Ab12Cd/source/ref/upstream") && isOriginals("/Users/x/GitHub/a/ref/padmint-player-check.Ab12Cd"),
+              "a ref folder inside a PadMint test build isn't yours; a project's own is")
         // Folders macOS keeps private need Full Disk Access; the scan result says that instead of "couldn't be read".
         var privateItem = item("/fixture/private-cache", .installCache, nil, .inaccessible); privateItem.diagnostic = "Operation not permitted"
         var privateTwo = privateItem; privateTwo.profile.path = "/fixture/private-cache-2"

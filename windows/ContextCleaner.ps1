@@ -1,5 +1,6 @@
 ﻿# Context Cleaner for Windows. See what fills your drive, whether you still use it, and how to remove it yourself.
-# It never deletes a thing: Move to Recycle Bin moves what you tick to the Recycle Bin, after you confirm.
+# It never deletes a thing: it shows exactly what would go, moves what you approve to the Recycle Bin, and puts it back if you
+# change your mind. Only you empty the bin. For agents and scripts, see Agent.ps1.
 #   Open:        Context Cleaner.cmd, or the Start menu shortcut it can add (Settings)
 #   Daily scan:  powershell -File ContextCleaner.ps1 -Scan
 #   Report:      powershell -File ContextCleaner.ps1 -Report C:\path\report.md
@@ -387,9 +388,12 @@ function Show-Overview {
         $ui.OvBackSub.Text = 'Nothing lost: ' + (Plural $back.Count 'item is' 'items are') + ' safe to remove or rebuildable. ' + (Size (Sum $review)) + ' more is Review first: look inside before removing it.'
     } else { $ui.OvBack.Text = 'Scan to see what you can get back'; $ui.OvBackSub.Text = 'A scan reads folder sizes and dates for about a minute. It changes nothing.' }
     # Before the first scan there is nothing to free yet, so the button scans.
-    $ui.OvGoFree.Content = $(if ($items) { 'Open Free Up Space' } else { 'Scan Now' })
+    $ui.OvGoFree.Content = $(if ($items) { 'Choose Items' } else { 'Scan Now' })
+    # The whole job from here: everything that loses nothing, checked and listed for you to approve.
+    $ui.OvReview.Visibility = $(if ($back) { 'Visible' } else { 'Collapsed' }); $ui.OvReview.Content = 'Review ' + (Size (Sum $back)) + ' That Loses Nothing…'
+    if ($back) { $ui.OvGoFree.ClearValue([Windows.FrameworkElement]::StyleProperty) } else { $ui.OvGoFree.Style = $window.Resources['AccentButton'] }
     $ui.OvBin.Text = $(if ($recycle -gt 0) { (Size $recycle) + ' in the Recycle Bin' } elseif ($script:Bin -eq 0) { 'The Recycle Bin is empty' } else { 'Recycle Bin' })
-    $ui.OvBinSub.Text = $(if ($recycle -gt 0) { 'Emptying it frees this space. Until then, Restore puts anything back.' } else { 'Things you move there wait until you empty it.' })
+    $ui.OvBinSub.Text = $(if ($recycle -gt 0) { 'Emptying it frees this space. Until then, you can put anything back from History.' } else { 'Things you move there wait until you empty it.' })
     $growing = @($items | Where-Object { $_.Growing } | Sort-Object Growth -Descending | Select-Object -First 5)
     $ui.OvGrowCard.Visibility = $(if ($growing) { 'Visible' } else { 'Collapsed' })
     if ($growing -and $script:ScanData.PreviousAt) { $ui.OvGrowSub.Text = 'Compared with the scan from ' + (ConvertTo-CCUtc $script:ScanData.PreviousAt).ToLocalTime().ToString('MMM d, h:mm tt') + ', the newest one at least 6 hours old. Watch a folder to keep it on your Watchlist.' }
@@ -519,30 +523,47 @@ function Invoke-Copy($Items) {
 }
 
 # ---------- Move to Recycle Bin, from the window ----------
-# The button runs the same Move-ToRecycleBin.ps1 a copied command runs, with every check, after you confirm here.
-# It runs in its own hidden process and writes each result to a log this window reads, so the window stays responsive.
+# Move-ToRecycleBin.ps1, the script a copied command runs, does all of it, twice: first with -WhatIf, which runs every check
+# and moves nothing, so what you review here has passed; then for what you approved, checking each item again right before it
+# moves. It runs in its own hidden process and writes its results to files this window reads, so the window stays responsive.
 function New-DialogText([string]$Text, [string]$Brush, [string]$Margin = '0,8,0,0') {
     $t = New-Object Windows.Controls.TextBlock; $t.Text = $Text; $t.TextWrapping = 'Wrap'; $t.Margin = $Margin
     $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Brush); $t
 }
-function New-DialogRow([string]$Name, [string]$Detail, [string]$Brush, [string]$SizeText) {
+# -Path shows where it is in full. -Tick adds a tick box, and -Button a button beside the size; both carry the path.
+function New-DialogRow([string]$Name, [string]$Detail, [string]$Brush, [string]$SizeText, [string]$Path = '', [string]$Note = '', [switch]$Tick, [string]$Button = '', [scriptblock]$OnButton = $null) {
     $row = New-Object Windows.Controls.DockPanel; $row.Margin = '0,0,8,10'
-    $size = New-Object Windows.Controls.TextBlock; $size.Text = $SizeText; $size.FontWeight = 'SemiBold'; $size.Margin = '16,0,0,0'
+    if ($Tick) {
+        $box = New-Object Windows.Controls.CheckBox; $box.IsChecked = $true; $box.Tag = $Path; $box.VerticalAlignment = 'Top'; $box.Margin = '0,0,10,0'
+        [Windows.Automation.AutomationProperties]::SetName($box, $Name)
+        [Windows.Controls.DockPanel]::SetDock($box, 'Left'); $row.Children.Add($box) | Out-Null
+        On $box 'Click' { param($s, $e) $script:Review.Ticked[$s.Tag] = [bool]$s.IsChecked; $ui.DialogLooked.IsChecked = $false; Update-Review }
+    }
+    $size = New-Object Windows.Controls.TextBlock; $size.Text = $SizeText; $size.FontWeight = 'SemiBold'; $size.Margin = '16,0,0,0'; $size.TextAlignment = 'Right'; if ($Button) { $size.MinWidth = 72 }
     [Windows.Controls.DockPanel]::SetDock($size, 'Right'); $row.Children.Add($size) | Out-Null
+    if ($Button) {
+        $b = New-Object Windows.Controls.Button; $b.Content = $Button; $b.Tag = $Path; $b.VerticalAlignment = 'Top'; $b.Margin = '12,0,0,0'
+        [Windows.Automation.AutomationProperties]::SetName($b, $Button + ' ' + $Name)
+        [Windows.Controls.DockPanel]::SetDock($b, 'Right'); $row.Children.Add($b) | Out-Null
+        On $b 'Click' $OnButton
+    }
     $panel = New-Object Windows.Controls.StackPanel
     $n = New-Object Windows.Controls.TextBlock; $n.Text = $Name; $n.TextTrimming = 'CharacterEllipsis'; $n.ToolTip = $Name
     $panel.Children.Add($n) | Out-Null
+    if ($Path) { $where = New-DialogText $Path 'Text2' '0,1,0,0'; $where.FontSize = 12; $panel.Children.Add($where) | Out-Null }
     $panel.Children.Add((New-DialogText $Detail $Brush '0,1,0,0')) | Out-Null
+    if ($Note) { $panel.Children.Add((New-DialogText $Note 'Text1' '0,1,0,0')) | Out-Null }
     $row.Children.Add($panel) | Out-Null
     $row
 }
+function New-DialogHead([string]$Text) { $t = New-DialogText $Text 'Text1' '0,4,0,8'; $t.FontWeight = 'SemiBold'; $t }
 function Get-AnswerBrush($Item) { switch ($Item.AnswerKey) { 'safe' { 'Safe' } 'rebuild' { 'Rebuild' } 'review' { 'Review' } 'keep' { 'Keep' } default { 'Text2' } } }
 function Show-Dialog([string]$Title, [string]$Body, [object[]]$Warnings, [object[]]$Rows, [string]$Primary, [scriptblock]$OnPrimary, [string]$Cancel = 'Cancel', [string]$Extra = '', [scriptblock]$OnExtra = $null) {
     $ui.DialogTitle.Text = $Title; $ui.DialogBody.Text = $Body
     $ui.DialogWarnings.Children.Clear(); foreach ($w in @($Warnings | Where-Object { $_ })) { $ui.DialogWarnings.Children.Add($w) | Out-Null }
     $ui.DialogList.Children.Clear(); foreach ($r in @($Rows | Where-Object { $_ })) { $ui.DialogList.Children.Add($r) | Out-Null }
     $ui.DialogScroll.Visibility = $(if ($ui.DialogList.Children.Count) { 'Visible' } else { 'Collapsed' }); $ui.DialogScroll.ScrollToTop()
-    $ui.DialogProgress.Visibility = 'Collapsed'
+    $ui.DialogProgress.Visibility = 'Collapsed'; $ui.DialogLooked.Visibility = 'Collapsed'; $ui.DialogLooked.IsChecked = $false
     $script:DialogPrimaryAction = $OnPrimary; $script:DialogExtraAction = $OnExtra
     $ui.DialogPrimary.Content = $Primary; $ui.DialogPrimary.Visibility = $(if ($Primary) { 'Visible' } else { 'Collapsed' }); $ui.DialogPrimary.IsEnabled = $true
     $ui.DialogCancel.Content = $Cancel; $ui.DialogCancel.Visibility = $(if ($Cancel) { 'Visible' } else { 'Collapsed' }); $ui.DialogCancel.IsEnabled = $true
@@ -551,48 +572,95 @@ function Show-Dialog([string]$Title, [string]$Body, [object[]]$Warnings, [object
     $focus = if ($Primary) { $ui.DialogPrimary } else { $ui.DialogCancel }
     $window.Dispatcher.BeginInvoke([Action]({ $focus.Focus() | Out-Null }.GetNewClosure()), [Windows.Threading.DispatcherPriority]::Input) | Out-Null
 }
-function Close-Dialog { if (-not $script:Mover) { $ui.Dialog.Visibility = 'Collapsed' } }
-function Request-Move($Items) {
-    $ticked = @($Items | Where-Object { $_ -and $_.Removable -and -not $_.Withheld -and -not $_.Ignored })
-    if (-not $ticked -or $script:Mover) { return }
-    $total = Sum $ticked; $shared = [long]0; foreach ($t in $ticked) { $shared += $t.SharedBytes }
-    $review = @($ticked | Where-Object { $_.Answer -eq 'Review first' })
-    $warnings = @()
-    if ($review) { $warnings += New-DialogText ((Plural $review.Count 'is' 'are') + ' Review first: ' + $(if ($review.Count -eq 1) { 'it' } else { 'they' }) + ' may hold something that exists only there. Look inside first if you aren''t sure.') 'Review' }
-    $capacity = Get-BinCapacity; $inBin = [math]::Max([long]0, [long](Get-BinBytes))
-    $overflow = $capacity -gt 0 -and ($total + $shared + $inBin) -gt $capacity
-    if ($overflow) {
-        $warnings += New-DialogText ('The Recycle Bin holds at most ' + (Size $capacity) + ' and already has ' + (Size $inBin) + '. To make room, Windows will permanently delete the oldest things in it. Empty it first, or move fewer.') 'Growing'
-    }
-    $rows = foreach ($i in $ticked | Sort-Object Bytes -Descending) { New-DialogRow $i.Name ($i.Answer + ' · ' + $i.Reason) (Get-AnswerBrush $i) $i.SizeText }
-    $script:MoveItems = $ticked
-    $them = if ($ticked.Count -eq 1) { 'it' } else { 'them' }
-    # Overflowing the bin loses older things for good, so going ahead reads as a choice.
-    Show-Dialog ('Move ' + (Plural $ticked.Count 'item' 'items') + ' to the Recycle Bin?') ((Size $total) + '. Each is checked again first: anything changed since the scan, open in a program or already gone stays where it is. Restore puts ' + $them + ' back until you empty the bin.') $warnings $rows $(if ($overflow) { 'Move Anyway' } else { 'Move to Recycle Bin' }) { Start-Move $script:MoveItems }
+function Close-Dialog {
+    # A check can be stopped, since it moves nothing; a move runs to the end, so you see what happened to each item.
+    if ($script:Mover -and $script:MoveChecking) { $script:MoveTimer.Stop(); try { $script:Mover.Kill() } catch { }; $script:Mover.Dispose(); $script:Mover = $null; $window.TaskbarItemInfo.ProgressState = 'None' }
+    if (-not $script:Mover) { $ui.Dialog.Visibility = 'Collapsed' }
 }
-function Start-Move($Items) {
-    $window.Cursor = [Windows.Input.Cursors]::Wait
-    try { $plan = New-CCPlan $Items $moverPath } finally { $window.Cursor = $null }
-    if (-not $plan.Command) {
-        $rows = foreach ($l in $plan.LeftOut) { New-DialogRow $l.Name $l.Why 'Review' '' }
-        # What changed since the scan can go once it's measured again.
-        $script:ChangedItems = @(Get-ChangedItems @($plan.LeftOut | Where-Object { $_.Why -eq 'Changed since the scan' } | ForEach-Object { $_.Path }))
-        Show-Dialog 'Nothing was moved' 'Each item was checked again, and none of them can go right now.' @() $rows $(if ($script:ChangedItems) { 'Scan Again and Move' } else { '' }) { Start-RescanThenMove $script:ChangedItems } 'Close'
-        return
+# Checks items in the background, then shows what would go and what stays. Nothing moves until you choose to there.
+function Request-Move($Items, $Proposal = $null) {
+    if ($script:Mover) { return }
+    $ticked = @($Items | Where-Object { $_ -and $_.Removable -and -not $_.Withheld -and -not $_.Ignored })
+    # An agent's suggestion must be something the app offers itself, whatever the agent says about it.
+    $stay = @(if ($Proposal) { foreach ($i in $Proposal.Items) { if (-not ($ticked | Where-Object { $_.Path -ieq $i.Path })) { [pscustomobject]@{ Path = [string]$i.Path; Why = $(if (Test-Path -LiteralPath $i.Path) { 'not one Context Cleaner moves' } else { 'already gone' }) } } } })
+    if (-not $ticked -and -not $stay) { return }
+    $script:Review = @{ Items = $ticked; Proposal = $Proposal; Stay = $stay; Ticked = @{}; Rows = @(); Pass = @() }
+    $plan = $null
+    if ($ticked) {
+        $window.Cursor = [Windows.Input.Cursors]::Wait
+        try { $plan = New-CCPlan $ticked $moverPath -Unchecked } finally { $window.Cursor = $null }
+        $script:Review.Stay += @($plan.LeftOut | ForEach-Object { [pscustomobject]@{ Path = $_.Path; Why = $_.Why.ToLower() } })
+        $script:Review.Rows = @($plan.Rows)
     }
-    $script:MoveLog = $plan.PlanPath + '.log'; $script:MovePlan = $plan; $script:MoveSeen = 0
+    if (-not $plan -or -not $plan.PlanPath) { Show-Review $null; return }
+    Show-Dialog ('Checking ' + (Plural $ticked.Count 'item' 'items') + ' before anything moves') 'You''ll see exactly what would go before you decide. Big folders take a moment.' @() @() '' $null
+    Start-Mover $plan.PlanPath @($plan.Rows).Count -Check
+}
+function Start-Mover([string]$PlanPath, [int]$Count, [switch]$Check) {
+    $script:MoveLog = $PlanPath + '.log'; $script:MoveCount = $Count; $script:MoveSeen = 0; $script:MoveChecking = [bool]$Check
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = Get-CCPowerShell
-    $start.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $moverPath + '" -Plan "' + $plan.PlanPath + '" -Yes -Log "' + $script:MoveLog + '"'
+    $start.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $moverPath + '" -Plan "' + $PlanPath + '"' + $(if ($Check) { ' -WhatIf' } else { ' -Yes' }) + ' -Log "' + $script:MoveLog + '"'
     $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.WorkingDirectory = $script:CCHome
     $script:Mover = [Diagnostics.Process]::Start($start)
-    $ui.DialogTitle.Text = 'Moving ' + (Plural $plan.Count 'item' 'items') + ' to the Recycle Bin'
-    $ui.DialogBody.Text = 'Checking each one again, then moving it. Big folders take a moment.'
-    $ui.DialogWarnings.Children.Clear(); $ui.DialogList.Children.Clear(); $ui.DialogScroll.Visibility = 'Collapsed'
-    $ui.DialogProgress.Visibility = 'Visible'; $ui.DialogProgress.Maximum = $plan.Count; $ui.DialogProgress.Value = 0
-    $ui.DialogPrimary.Visibility = 'Collapsed'; $ui.DialogExtra.Visibility = 'Collapsed'; $ui.DialogCancel.IsEnabled = $false
+    $ui.DialogProgress.Visibility = 'Visible'; $ui.DialogProgress.Maximum = $Count; $ui.DialogProgress.Value = 0
     $window.TaskbarItemInfo.ProgressState = 'Normal'; $window.TaskbarItemInfo.ProgressValue = 0
     $script:MoveTimer.Start()
+}
+function Read-MoveResult { try { [IO.File]::ReadAllText($script:MoveLog + '.json') | ConvertFrom-Json } catch { $null } }
+# What passed every check, to go through and approve, with what stays and why at the end.
+function Show-Review($Result) {
+    $r = $script:Review
+    if ($r.Rows -and -not $Result) {
+        Show-Dialog 'The check didn''t finish' ('Nothing was moved. ' + (@(Read-MoveLog | Where-Object { $_ -notmatch '^(Would move|NOT moved|Already gone)' }) -join ' ')) @() @() '' $null 'Close'; return
+    }
+    if ($Result) {
+        $r.Pass = @($r.Items | Where-Object { @($Result.Moved) -contains $_.Path })
+        $r.Stay += @($Result.NotMoved | Where-Object { $_ }) + @($Result.Gone | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Path = $_; Why = 'already gone' } })
+    }
+    foreach ($i in $r.Pass) { $r.Ticked[$i.Path] = $true }
+    $notes = @{}; if ($r.Proposal) { foreach ($i in $r.Proposal.Items) { if ($i.Note) { $notes[[string]$i.Path] = 'Suggested because: ' + $i.Note } } }
+    $rows = @()
+    $look = @($r.Pass | Where-Object { $_.Answer -eq 'Review first' } | Sort-Object Bytes -Descending); $free = @($r.Pass | Where-Object { $_.Answer -ne 'Review first' } | Sort-Object Bytes -Descending)
+    foreach ($group in @(@('Look at these first: they may hold something that''s only here', $look), @('Nothing lost: not needed again, or made again by the next build or download', $free))) {
+        if (-not $group[1]) { continue }
+        $rows += New-DialogHead $group[0]
+        foreach ($i in $group[1]) { $rows += New-DialogRow $i.Name ($i.Answer + ' · ' + $i.Reason + '. ' + ($i.Consequence -replace '^Nothing\. ', '')) (Get-AnswerBrush $i) $i.SizeText $i.Path ([string]$notes[$i.Path]) -Tick -Button $(if ($i.Answer -eq 'Review first') { 'Show in Explorer' } else { '' }) -OnButton { param($s, $e) Show-InExplorer $s.Tag } }
+    }
+    if ($r.Stay) {
+        $rows += New-DialogHead ('Staying where ' + $(if ($r.Stay.Count -eq 1) { 'it is' } else { 'they are' }))
+        foreach ($l in $r.Stay) { $rows += New-DialogRow (Get-ItemName $l.Path) ($l.Why.Substring(0, 1).ToUpper() + $l.Why.Substring(1)) 'Text2' '' $l.Path }
+    }
+    $script:ChangedItems = @(Get-ChangedItems @($r.Stay | Where-Object { $_.Why -like 'changed since the scan*' } | ForEach-Object { $_.Path }))
+    Show-Dialog ' ' ' ' @() $rows $(if ($r.Pass) { 'Move' } else { '' }) { Start-Move } $(if ($r.Pass) { 'Cancel' } else { 'Close' }) $(if ($script:ChangedItems) { 'Scan Changed Again' } else { '' }) { Start-RescanThenMove $script:ChangedItems $script:Review.Items $script:Review.Proposal }
+    Update-Review
+}
+# The total, the warnings and whether the button may be used, for what is ticked now.
+function Update-Review {
+    $r = $script:Review
+    $go = @($r.Pass | Where-Object { $r.Ticked[$_.Path] }); $look = @($go | Where-Object { $_.Answer -eq 'Review first' })
+    $ui.DialogTitle.Text = $(if (-not $r.Pass) { 'Nothing can go right now' } else { (Plural $go.Count 'item' 'items') + ', ' + (Size (Sum $go)) + ', will go to the Recycle Bin' })
+    $ui.DialogBody.Text = $(if ($r.Proposal) { 'Suggested by ' + $r.Proposal.From + ', and checked by the same rules as everything else. ' } else { '' }) + $(if ($r.Pass) { 'Nothing is deleted. You can put everything back until you empty the bin yourself. Each was just checked, and is checked again right before it moves.' } else { 'Every item was checked again. The reasons are below.' }) +
+        $(if ($r.Pass -and $r.Stay) { ' ' + (Plural $r.Stay.Count 'item stays' 'items stay') + '; the reasons are at the end.' } else { '' })
+    $ui.DialogWarnings.Children.Clear()
+    $size = Sum $go; foreach ($i in $go) { $size += $i.SharedBytes }
+    $capacity = Get-BinCapacity; $inBin = [math]::Max([long]0, [long](Get-BinBytes))
+    # Overflowing the bin loses older things for good, so going ahead reads as a choice.
+    $overflow = $go -and $capacity -gt 0 -and ($size + $inBin) -gt $capacity
+    if ($overflow) { $ui.DialogWarnings.Children.Add((New-DialogText ('The Recycle Bin holds at most ' + (Size $capacity) + ' and already has ' + (Size $inBin) + '. To make room, Windows will permanently delete the oldest things in it, which can''t be put back. Empty it first, or untick some.') 'Growing')) | Out-Null }
+    $ui.DialogLooked.Visibility = $(if ($look) { 'Visible' } else { 'Collapsed' })
+    $ui.DialogLooked.Content = 'I''ve looked at ' + $(if ($look.Count -eq 1) { 'the Review first item, and it can go' } else { 'the ' + $look.Count + ' Review first items, and they can go' })
+    $ui.DialogPrimary.Content = $(if ($overflow) { 'Move Anyway' } else { 'Move ' + (Plural $go.Count 'Item' 'Items') })
+    $ui.DialogPrimary.IsEnabled = [bool]$go -and (-not $look -or [bool]$ui.DialogLooked.IsChecked)
+}
+function Start-Move {
+    $r = $script:Review
+    # The very items reviewed, as they were then: anything put in their place since stays.
+    $rows = @($r.Rows | Where-Object { $r.Ticked[[string]$_.Path] })
+    if (-not $rows -or $script:Mover) { return }
+    Show-Dialog ('Moving ' + (Plural $rows.Count 'item' 'items') + ' to the Recycle Bin') 'Checking each one again, then moving it. Big folders take a moment.' @() @() '' $null
+    $ui.DialogCancel.IsEnabled = $false
+    Start-Mover (Save-CCPlan $rows) $rows.Count
 }
 function Read-MoveLog {
     if (-not $script:MoveLog -or -not (Test-Path -LiteralPath $script:MoveLog)) { return @() }
@@ -619,45 +687,96 @@ $script:MoveTimer = New-Object Windows.Threading.DispatcherTimer
 $script:MoveTimer.Interval = [TimeSpan]::FromMilliseconds(250)
 $script:MoveTimer.add_Tick({
     $lines = Read-MoveLog
-    $done = @($lines | Where-Object { $_ -match '^(Moved|NOT moved|Already gone): ' })
+    $done = @($lines | Where-Object { $_ -match '^(Would move|Moved|NOT moved|Already gone): ' })
     if ($done.Count -gt $script:MoveSeen) {
-        $ui.DialogScroll.Visibility = 'Visible'
-        foreach ($line in $done[$script:MoveSeen..($done.Count - 1)]) { $row = New-ResultRow $line; if ($row) { $ui.DialogList.Children.Add($row) | Out-Null } }
-        $script:MoveSeen = $done.Count; $ui.DialogScroll.ScrollToEnd()
-        $ui.DialogProgress.Value = $done.Count; $window.TaskbarItemInfo.ProgressValue = $done.Count / [double][math]::Max(1, $script:MovePlan.Count)
+        if (-not $script:MoveChecking) {
+            $ui.DialogScroll.Visibility = 'Visible'
+            foreach ($line in $done[$script:MoveSeen..($done.Count - 1)]) { $row = New-ResultRow $line; if ($row) { $ui.DialogList.Children.Add($row) | Out-Null } }
+            $ui.DialogScroll.ScrollToEnd()
+        }
+        $script:MoveSeen = $done.Count
+        $ui.DialogProgress.Value = $done.Count; $window.TaskbarItemInfo.ProgressValue = $done.Count / [double][math]::Max(1, $script:MoveCount)
     }
     if (-not $script:Mover.HasExited) { return }
     $script:MoveTimer.Stop(); $script:Mover.Dispose(); $script:Mover = $null
     $window.TaskbarItemInfo.ProgressState = 'None'
-    Complete-Move (Read-MoveLog)
+    if ($script:MoveChecking) { Show-Review (Read-MoveResult) } else { Complete-Move (Read-MoveResult) }
 })
-function Complete-Move([string[]]$Lines) {
-    $moved = @($Lines | Where-Object { $_ -like 'Moved: *' }); $not = @($Lines | Where-Object { $_ -like 'NOT moved: *' })
-    $summary = $Lines | Where-Object { $_ -match '^Moved \d+ of \d+ \((.+)\) to the Recycle Bin' } | Select-Object -First 1
-    $freed = if ($summary -and $summary -match '\(([^)]+)\) to the Recycle Bin') { $Matches[1] } else { $null }
-    $rows = foreach ($line in $Lines) { New-ResultRow $line }
-    $warnings = @()
-    if ($not) { $warnings += New-DialogText ((Plural $not.Count 'item stayed' 'items stayed') + ' where ' + $(if ($not.Count -eq 1) { 'it was' } else { 'they were' }) + '; the reason is beside each.') 'Review' }
-    if ($script:MovePlan.LeftOut) { $warnings += New-DialogText ('Left out after checking again: ' + (($script:MovePlan.LeftOut | ForEach-Object { $_.Name + ' (' + $_.Why.ToLower() + ')' }) -join ', ') + '.') 'Review' }
-    if ($moved) {
-        $title = 'Moved ' + (Plural $moved.Count 'item' 'items') + ' to the Recycle Bin'
-        $body = 'Empty the Recycle Bin to get ' + $(if ($freed) { $freed } else { 'the space' }) + ' back. Until then, Restore puts anything back.'
-    } else {
-        $title = 'Nothing was moved'
-        $other = @($Lines | Where-Object { $_ -notmatch '^(Moved|NOT moved|Already gone)' -and $_ -notlike 'The space comes back*' })
-        $body = $(if ($other) { $other -join ' ' } else { 'Each item was checked again, and none of them could go.' })
+function Complete-Move($Result) {
+    if ($script:Review.Proposal) { Close-CCProposal $script:Review.Proposal.Id; Update-Proposals }
+    if (-not $Result) {
+        Show-Dialog 'The move stopped early' ((@(Read-MoveLog | Where-Object { $_ -notmatch '^(Moved|NOT moved|Already gone)' }) -join ' ') + ' What moved is in the Recycle Bin, where Restore puts it back.') @() @(foreach ($line in Read-MoveLog) { New-ResultRow $line }) 'Done' { Close-Dialog } '' 'Open Recycle Bin' { Open-Bin }
+        Remove-Gone; return
     }
+    # From the review, not the lists: what moved first may have left those already.
+    foreach ($i in $script:Review.Items) { if (@($Result.Moved) -contains $i.Path) { $script:MovedItems[$i.Path] = $i } }
+    $moved = @($Result.Moved | Where-Object { $_ }); $not = @($Result.NotMoved | Where-Object { $_ }); $gone = @($Result.Gone | Where-Object { $_ })
+    $rows = @(New-PutBackRows $Result)
+    if ($not -or $gone) { $rows += New-DialogHead 'Not moved' }
+    foreach ($n in $not) { $rows += New-DialogRow (Get-ItemName $n.Path) ('Stayed: ' + $n.Why) 'Review' '' $n.Path }
+    foreach ($g in $gone) { $rows += New-DialogRow (Get-ItemName $g) 'Already gone' 'Text2' '' $g }
+    if ($moved) {
+        $title = (Plural $moved.Count 'item is' 'items are') + ' in the Recycle Bin: ' + (Size ([long]$Result.Bytes))
+        $body = 'The space comes back when you empty the bin. Look through it first: emptying deletes everything in it for good.'
+    } else { $title = 'Nothing was moved'; $body = 'Each item was checked again, and none of them could go.' }
     # What changed since the scan can go once it's measured again.
-    $changedPaths = @($script:MovePlan.LeftOut | Where-Object { $_.Why -eq 'Changed since the scan' } | ForEach-Object { $_.Path }) + @($not | ForEach-Object { if ($_ -match '^NOT moved: (.+?) \(changed since the scan') { $Matches[1] } })
-    $script:ChangedItems = @(Get-ChangedItems $changedPaths)
-    if ($script:ChangedItems) { Show-Dialog $title $body $warnings $rows 'Scan Again and Move' { Start-RescanThenMove $script:ChangedItems } 'Done' 'Open Recycle Bin' { Open-Bin } }
-    else { Show-Dialog $title $body $warnings $rows 'Done' { Close-Dialog } '' 'Open Recycle Bin' { Open-Bin } }
-    Set-Message $(if ($moved) { $title + $(if ($freed) { ' (' + $freed + ').' } else { '.' }) + ' Empty the bin to get the space back.' } else { $title + '.' })
-    # What moved leaves the lists now. A folder that only lost its old files is still there, so it is dropped by name
-    # too; the next scan measures what is left in it.
-    $movedPaths = @($moved | ForEach-Object { if ($_ -match '^Moved: (.+?)( \(([^()]+)\))?$') { $Matches[1] } })
-    if ($movedPaths) { $script:Items = @($script:Items | Where-Object { $movedPaths -notcontains $_.Path }) }
+    $script:ChangedItems = @(Get-ChangedItems @($not | Where-Object { $_.Why -like 'changed since the scan*' } | ForEach-Object { $_.Path }))
+    if ($script:ChangedItems) { Show-Dialog $title $body @() $rows 'Scan Again and Review' { Start-RescanThenMove $script:ChangedItems $script:ChangedItems } 'Done' 'Open Recycle Bin' { Open-Bin } }
+    else { Show-Dialog $title $body @() $rows 'Done' { Close-Dialog } '' 'Open Recycle Bin' { Open-Bin } }
+    Set-Message $(if ($moved) { $title + '. Empty the bin to get the space back.' } else { $title + '.' })
+    # What moved leaves the lists now, and comes back if you put it back. A folder that only lost its old files is still
+    # there, so it is dropped by name too; the next scan measures what is left in it.
+    if ($moved) { $script:Items = @($script:Items | Where-Object { $moved -notcontains $_.Path }) }
     Remove-Gone; Update-Views
+}
+
+# ---------- Put back ----------
+$script:MovedItems = @{}
+function Get-ItemName([string]$Path) {
+    $known = if ($script:MovedItems.ContainsKey($Path)) { $script:MovedItems[$Path] } else { $script:Items | Where-Object { $_.Path -ieq $Path } | Select-Object -First 1 }
+    if ($known) { $known.Name } else { Split-Path $Path -Leaf }
+}
+# One row for each thing a cleanup moved: Put Back while the bin holds it, or what became of it.
+function New-PutBackRows($Record) {
+    $script:PutBackRecord = $Record
+    $held = @(Get-CCInBin $Record); $rows = @()
+    if ($held.Count -gt 1) {
+        $all = New-Object Windows.Controls.Button; $all.Content = 'Put All ' + $held.Count + ' Back'; $all.HorizontalAlignment = 'Left'; $all.Margin = '0,0,0,12'
+        On $all 'Click' { Invoke-PutBack }
+        $rows += $all
+    }
+    foreach ($path in @($Record.Moved | Where-Object { $_ })) {
+        $mine = $held | Where-Object { $_.Path -ieq $path } | Select-Object -First 1
+        if ($mine) {
+            $bytes = [long]0; foreach ($entry in $mine.Entries) { $bytes += $entry.Bytes }
+            $rows += New-DialogRow (Get-ItemName $path) 'In the Recycle Bin' 'Safe' (Size $bytes) $path -Button 'Put Back' -OnButton { param($s, $e) Invoke-PutBack $s.Tag }
+        } else { $rows += New-DialogRow (Get-ItemName $path) $(if (Test-Path -LiteralPath $path) { 'Back in its place' } else { 'No longer in the Recycle Bin' }) 'Text2' '' $path }
+    }
+    $rows
+}
+# Puts one item back, or all of them, then shows what the bin still holds.
+function Invoke-PutBack([string]$Path = '') {
+    $held = @(Get-CCInBin $script:PutBackRecord | Where-Object { -not $Path -or $_.Path -ieq $Path })
+    $window.Cursor = [Windows.Input.Cursors]::Wait
+    try { $results = @(Restore-CCItems $held) } finally { $window.Cursor = $null }
+    $back = @($results | Where-Object { -not $_.Why }); $failed = @($results | Where-Object { $_.Why })
+    foreach ($b in $back) { if ($script:MovedItems.ContainsKey($b.Path)) { $i = $script:MovedItems[$b.Path]; $i.Selected = $false; $script:MovedItems.Remove($b.Path); $script:Items = @($script:Items) + $i } }
+    Show-PutBack $script:PutBackRecord $(if ($back) { 'Put back ' + (Plural $back.Count 'item' 'items') } else { 'Nothing was put back' }) $failed
+    if ($back) { Set-Message ('Put back ' + $(if ($back.Count -eq 1) { Get-ItemName $back[0].Path } else { Plural $back.Count 'item' 'items' }) + '.') }
+    Update-Views
+}
+function Show-PutBack($Record, [string]$Title = 'Put back from this cleanup', $Failed = @()) {
+    $warnings = @($Failed | ForEach-Object { New-DialogText ((Get-ItemName $_.Path) + ': ' + $_.Why + '.') 'Review' })
+    Show-Dialog $Title 'Each goes back exactly where it was. Nothing is ever replaced: if something new sits there, the old one stays in the bin.' $warnings @(New-PutBackRows $Record) 'Done' { Close-Dialog } '' 'Open Recycle Bin' { Open-Bin }
+}
+
+# ---------- Suggestions from agents ----------
+$script:Proposals = @()
+function Update-Proposals {
+    $script:Proposals = @(Get-CCProposals)
+    $p = $script:Proposals | Select-Object -First 1
+    $ui.ProposalBar.Visibility = $(if ($p) { 'Visible' } else { 'Collapsed' })
+    if ($p) { $ui.ProposalText.Text = $p.From + ' suggests removing ' + (Plural @($p.Items).Count 'item' 'items') + ', ' + [ContextCleaner.Format]::Ago((ConvertTo-CCUtc $p.At)).ToLower() + $(if ($script:Proposals.Count -gt 1) { ' · ' + ($script:Proposals.Count - 1) + ' more waiting' } else { '' }) }
 }
 function Get-BinCapacity {
     try {
@@ -756,7 +875,7 @@ function Show-Inspector($Item) {
     $ui.Inspector.Visibility = 'Visible'
     foreach ($n in 'InPath', 'InWatch', 'InIgnore', 'InReveal', 'InMore', 'InAnswerBox', 'InChartHead', 'InChart', 'InChartSub', 'InNoteBox') { $ui[$n].Visibility = 'Visible' }
     $copyable = $Item.Removable -and -not $Item.Withheld -and -not $Item.Ignored
-    $ui.InMove.Visibility = $(if ($copyable) { 'Visible' } else { 'Collapsed' }); $ui.InMoveText.Text = 'Move to Recycle Bin'
+    $ui.InMove.Visibility = $(if ($copyable) { 'Visible' } else { 'Collapsed' }); $ui.InMoveText.Text = 'Review for the Recycle Bin…'
     $script:NoteItem = $null; $ui.InNote.Text = [string]$Item.Note; $script:NoteItem = $Item
     $ui.InNoteBox.Visibility = $(if ($Item.Rule -eq 'off') { 'Collapsed' } else { 'Visible' })
     $ui.InName.Text = $Item.Name
@@ -867,9 +986,10 @@ $script:NoteTimer.add_Tick({ Save-Note })
 # Items a move left where they were because they changed since the scan.
 function Get-ChangedItems([string[]]$Paths) { @($script:Items | Where-Object { $Paths -contains $_.Path }) }
 # Measures those items again, then offers to move them: their new dates are what the check before moving compares with.
-function Start-RescanThenMove($Items) {
+function Start-RescanThenMove($Items, $Then, $Proposal = $null) {
     $ui.Dialog.Visibility = 'Collapsed'
-    $script:AfterRescan = { Request-Move $script:ChangedItems }
+    $script:ReviewAgain = @($Then); $script:ReviewProposal = $Proposal
+    $script:AfterRescan = { Request-Move $script:ReviewAgain $script:ReviewProposal }
     Start-Rescan $Items
     if (-not $script:Rescan) { $script:AfterRescan = $null }
 }
@@ -981,6 +1101,7 @@ function Show-History {
     Show-BarChart $ui.HiChart $days
     $rows = @()
     if ($ui.HiTabCleanups.IsChecked) {
+        $entries = @(Get-CCBinEntries @($records | ForEach-Object { $_.Moved }))
         foreach ($r in $records) {
             $moved = @($r.Moved).Count; $not = @($r.NotMoved).Count; $gone = @($r.Gone).Count; $count = $moved + $not + $gone
             $title = if ($count -eq 1 -and $moved -eq 1) { 'Moved 1 item to the Recycle Bin' } elseif ($moved -eq $count) { 'Moved all ' + $count + ' to the Recycle Bin' } else { 'Moved ' + $moved + ' of ' + $count + ' to the Recycle Bin' }
@@ -988,14 +1109,16 @@ function Show-History {
             $detail = @(); if ($names) { $detail += (($names | Select-Object -First 3) -join ', ') + $(if ($names.Count -gt 3) { ' and ' + ($names.Count - 3) + ' more' } else { '' }) }
             if ($not) { $detail += [string]$not + ' not moved' }; if ($gone) { $detail += [string]$gone + ' already gone' }
             $lines = @($r.Moved | ForEach-Object { 'Moved: ' + $_ }) + @($r.NotMoved | ForEach-Object { 'NOT moved: ' + $_.Path + ' (' + $_.Why + ')' }) + @($r.Gone | ForEach-Object { 'Already gone: ' + $_ })
-            $rows += [pscustomobject]@{ At = $r.AtUtc; Icon = $(if ($not) { [string][char]0xE7BA } else { [string][char]0xE73E }); IconBrush = $window.Resources[$(if ($not) { 'Review' } else { 'Safe' })]
+            $inBin = @(Get-CCInBin $r $entries).Count
+            if ($inBin) { $detail += [string]$inBin + ' still in the bin' }
+            $rows += [pscustomobject]@{ At = $r.AtUtc; Record = $r; PutBack = $(if ($inBin) { 'Visible' } else { 'Collapsed' }); Icon = $(if ($not) { [string][char]0xE7BA } else { [string][char]0xE73E }); IconBrush = $window.Resources[$(if ($not) { 'Review' } else { 'Safe' })]
                 Title = $title; Detail = ($detail -join ' · '); Size = $(if ($r.Bytes) { Size ([long]$r.Bytes) } else { '' }); Time = $r.AtUtc.ToLocalTime().ToString('h:mm tt'); Lines = ($lines -join [Environment]::NewLine) }
         }
-        $ui.HiEmpty.Text = 'No cleanups yet. When you run a copied command, each one is listed here with what it moved and what it left alone.'
+        $ui.HiEmpty.Text = 'No cleanups yet. Everything you move to the Recycle Bin is listed here, with what stayed and a way to put it back until you empty the bin.'
     } elseif ($script:Index) {
         $previous = $null
         foreach ($s in $script:Index.Scans) {
-            $rows += [pscustomobject]@{ At = $s.At; Icon = [string][char]0xE72C; IconBrush = $window.Resources['AccentLink']; Title = 'Scanned ' + (Plural $s.Count 'folder' 'folders')
+            $rows += [pscustomobject]@{ At = $s.At; Record = $null; PutBack = 'Collapsed'; Icon = [string][char]0xE72C; IconBrush = $window.Resources['AccentLink']; Title = 'Scanned ' + (Plural $s.Count 'folder' 'folders')
                 Detail = (Size $s.Free) + ' free of ' + (Size $s.Total) + $(if ($s.Seconds) { ' · took ' + $s.Seconds + ' s' } else { '' }) + $(if ($previous) { ' · ' + [ContextCleaner.Format]::Signed($previous.Free - $s.Free) + ' used since the scan before' } else { '' })
                 Size = ''; Time = $s.At.ToLocalTime().ToString('h:mm tt'); Lines = 'Saved as ' + $s.File }
             $previous = $s
@@ -1073,7 +1196,7 @@ function Add-FolderSetting([string]$Name, [string]$Title) {
 # ---------- Navigation ----------
 $script:Titles = @{
     overview = @('Overview', 'What fills your drive, what changed, and what you could get back.')
-    free = @('Free Up Space', 'What nothing has touched for a while. Tick what you want gone and move it to the Recycle Bin.')
+    free = @('Free Up Space', 'What nothing has touched for a while. Tick it, review it, and move it to the Recycle Bin.')
     folders = @('Folders', 'Every folder Context Cleaner knows, with its answer and why.')
     watch = @('Watchlist', 'Folders you watch, and any that grew since an earlier scan.')
     ignored = @('Ignored', 'Folders you set aside: still scanned and never suggested, or not scanned at all.')
@@ -1181,7 +1304,7 @@ function Stop-Scan { if ($script:Worker) { [ContextCleaner.Disk]::Cancel = $true
 # Gone means gone: a folder you moved yourself leaves every list within seconds.
 $script:GoneTimer = New-Object Windows.Threading.DispatcherTimer
 $script:GoneTimer.Interval = [TimeSpan]::FromSeconds(15)
-$script:GoneTimer.add_Tick({ Remove-Gone })
+$script:GoneTimer.add_Tick({ Remove-Gone; Update-Proposals })
 function Remove-Gone {
     # Demo data (for screenshots) names folders that don't exist, so it is never pruned.
     if (-not $script:Items -or $script:Worker -or $env:CONTEXT_CLEANER_DEMO) { Update-Status; return }
@@ -1213,6 +1336,7 @@ On $ui.SearchBox 'TextChanged' {
 foreach ($r in $ui.Range1, $ui.Range7, $ui.Range30) { On $r 'Checked' { if ($script:Page -eq 'overview' -and $script:Ready) { Show-Overview } } }
 On $ui.OvGoFree 'Click' { if ($script:Items) { Show-Page 'free' } else { Start-Scan } }
 On $ui.OvOpenBin 'Click' { Open-Bin }
+On $ui.OvReview 'Click' { Request-Move @(Get-FreeCandidates | Where-Object { $_.Answer -ne 'Review first' }) }
 foreach ($list in $ui.OvTop, $ui.OvGrow) {
     On $list 'MouseDoubleClick' { param($s, $e) $item = Find-Item $e.OriginalSource; if ($item) { $script:Tile = 'all'; Show-Page 'folders'; $ui.FolderList.SelectedItem = $item; $ui.FolderList.ScrollIntoView($item) } }
     On $list 'ContextMenuOpening' { param($s, $e) Open-ItemMenu $s $e }
@@ -1253,6 +1377,9 @@ On $ui.FreeMove 'Click' { Request-Move (Get-FreeTicked) }
 On $ui.MenuCopy 'Click' { Invoke-Copy }
 On $ui.DialogPrimary 'Click' { if ($script:DialogPrimaryAction) { & $script:DialogPrimaryAction } }
 On $ui.DialogCancel 'Click' { Close-Dialog }
+On $ui.DialogLooked 'Click' { Update-Review }
+On $ui.ProposalReview 'Click' { $p = $script:Proposals | Select-Object -First 1; if ($p) { $paths = @($p.Items | ForEach-Object { $_.Path }); Request-Move @($script:Items | Where-Object { $paths -contains $_.Path }) $p } }
+On $ui.ProposalDismiss 'Click' { $p = $script:Proposals | Select-Object -First 1; if ($p) { Close-CCProposal $p.Id; Update-Proposals } }
 On $ui.DialogExtra 'Click' { if ($script:DialogExtraAction) { & $script:DialogExtraAction } }
 On $ui.FreeOpenBin 'Click' { Open-Bin }
 On $ui.FreeGroups 'ContextMenuOpening' { param($s, $e) Open-ItemMenu $s $e }
@@ -1304,6 +1431,10 @@ $script:LookTimer.add_Tick({
 On $ui.HiTabCleanups 'Checked' { if ($script:Ready) { Show-History } }
 On $ui.HiTabScans 'Checked' { if ($script:Ready) { Show-History } }
 On $ui.HiOpenBin 'Click' { Open-Bin }
+$ui.HiList.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler]{
+    param($s, $e)
+    if ($e.OriginalSource -is [Windows.Controls.Button] -and $e.OriginalSource.Tag) { Show-PutBack $e.OriginalSource.Tag }
+})
 # Settings
 foreach ($rb in $ui.SetTheme.Children) { On $rb 'Checked' { param($s, $e) if ($script:Ready -and $script:Settings.appearance -ne $s.Tag) { $script:Settings.appearance = $s.Tag; Save-Settings; Set-Theme; Update-Views } } }
 On $ui.SetDaily 'Click' {
@@ -1555,6 +1686,7 @@ $script:LoadTimer.add_Tick({
         else { Set-Message 'Welcome. Choose Scan to see what fills your drive; it reads folder sizes and dates and changes nothing.' }
         $script:Loading = $false
         $ui.PageOverview.Parent.Opacity = 1
+        Update-Proposals
         Write-CCTiming 'scan data set'
         Update-Views
         Write-CCTiming 'last scan shown'

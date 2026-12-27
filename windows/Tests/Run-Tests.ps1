@@ -209,11 +209,67 @@ Check 'leaves an item changed since the scan' ((Test-Path "$mv\changed") -and $o
 Check 'leaves a link alone' ((Test-Path "$mv\link") -and (Test-Path "$mv\target") -and $output -match 'a link; left alone')
 Check 'says what is already gone' ($output -match 'Already gone: .*missing')
 # An account with no Documents folder (SYSTEM, which some test machines run as) has nothing to protect here.
-if (Test-Path "$h\Documents") { Check 'never moves Documents' ($output -match 'Documents \(not allowed') }
+if (Test-Path "$h\Documents") { Check 'never moves Documents' ($output -match 'Documents \(not one Context Cleaner moves') }
 $history = @(Get-Content (Join-Path $script:CCData 'history.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
 Check 'records the cleanup in History' ($history.Count -eq 1 -and @($history[0].Moved).Count -eq 1)
 [IO.File]::WriteAllText($planFile, (ConvertTo-Json -Depth 4 -InputObject ([pscustomobject]@{ Id = 'old'; Expires = [datetime]::UtcNow.AddHours(-1).ToString('o'); Items = @((Entry "$mv\changed")) })))
 $old = & $ps -NoProfile -ExecutionPolicy Bypass -File $mover -Plan $planFile | Out-String
+# Put back: exactly what a cleanup moved, found by the bin's own records, and never over something new.
+$inBin = @(Get-CCInBin $history[0])
+Check 'finds what the cleanup moved in the Recycle Bin' ($inBin.Count -eq 1 -and $inBin[0].Path -eq "$mv\movable" -and $inBin[0].Entries.Count -eq 1) ([string]$inBin.Count)
+New-Item -ItemType Directory -Path "$mv\movable" | Out-Null; Set-Content "$mv\movable\new.txt" 'something new'
+$blocked = @(Restore-CCItems $inBin)
+Check 'putting back never replaces what is there now' ($blocked[0].Why -like 'Something else*' -and (Get-Content "$mv\movable\new.txt") -eq 'something new' -and @(Get-CCInBin $history[0]).Count -eq 1) ([string]$blocked[0].Why)
+Rename-Item "$mv\movable" 'movable-new'
+$back = @(Restore-CCItems $inBin)
+Check 'puts a folder back whole' (-not $back[0].Why -and (Get-Content "$mv\movable\inner\a.txt") -eq 'fixture') ([string]$back[0].Why)
+Check 'the bin no longer lists what was put back' (@(Get-CCInBin $history[0]).Count -eq 0 -and -not (Test-Path -LiteralPath $inBin[0].Entries[0].Record))
+$early = $history[0].PSObject.Copy(); $early.Started = [datetime]::UtcNow.AddDays(-3).ToString('o'); $early.At = [datetime]::UtcNow.AddDays(-2).ToString('o')
+Check 'something moved another day is never taken for it' (@(Get-CCInBin $early).Count -eq 0)
+Check 'a cleanup from an older version offers nothing to put back' (@(Get-CCInBin ([pscustomobject]@{ At = [datetime]::UtcNow.ToString('o'); Moved = @("$mv\movable") })).Count -eq 0)
+# The review's check: the same script, every check, nothing moved, results as JSON.
+$rows = (New-CCPlan @([pscustomobject]@{ Path = "$mv\movable"; Name = 'movable'; Answer = 'Safe to remove'; Rule = 'temp'; Bytes = 9; SharedBytes = 0; Latest = [datetime]::UtcNow.AddMinutes(5) }, [pscustomobject]@{ Path = "$mv\changed"; Name = 'changed'; Answer = 'Safe to remove'; Rule = 'temp'; Bytes = 9; SharedBytes = 0; Latest = [datetime]::UtcNow.AddDays(-5) }) $mover -Unchecked).Rows
+$checkPlan = Save-CCPlan $rows
+& $ps -NoProfile -ExecutionPolicy Bypass -File $mover -Plan $checkPlan -WhatIf -Log ($checkPlan + '.log') | Out-Null
+$checked = Get-Content -LiteralPath ($checkPlan + '.log.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Check 'the check before a review moves nothing, and says what may go and what stays' ((Test-Path "$mv\movable") -and @($checked.Moved).Count -eq 1 -and $checked.Moved[0] -eq "$mv\movable" -and $checked.NotMoved[0].Path -eq "$mv\changed" -and $checked.NotMoved[0].Why -like 'changed since the scan*') ($checked | ConvertTo-Json -Depth 4 -Compress)
+Check 'a check isn''t a cleanup in History' (@(Get-CCHistory).Count -eq 1)
+# Between the review and the move, another folder takes its place.
+Rename-Item "$mv\movable" 'movable-away'; New-Item -ItemType Directory -Path "$mv\movable" | Out-Null; Set-Content "$mv\movable\mine.txt" 'not reviewed'
+$swapPlan = Save-CCPlan @($rows | Where-Object { $_.Path -eq "$mv\movable" })
+$swapped = & $ps -NoProfile -ExecutionPolicy Bypass -File $mover -Plan $swapPlan -Yes | Out-String
+Check 'a folder that took a reviewed one''s place is never moved' ((Test-Path "$mv\movable\mine.txt") -and $swapped -match 'replaced since you chose it') $swapped
+# Another project links into it.
+$lk = Join-Path $work 'links'; New-Item -ItemType Directory -Path "$lk\one\packages", "$lk\one\build", "$lk\two" -Force | Out-Null
+New-Item -ItemType Junction -Path "$lk\two\packages" -Target "$lk\one\packages" | Out-Null; New-Item -ItemType Junction -Path "$lk\one\latest" -Target "$lk\one\build" | Out-Null
+$linkList = @(Get-CCProjectLinks ([pscustomobject]@{ projectRoots = @($lk) }) | Where-Object { Test-CCInside $_.Link $lk })
+Check 'links between projects are found' ($linkList.Count -eq 2) (($linkList | ForEach-Object { $_.Link + ' > ' + $_.Target }) -join ', ')
+Check 'an item another project links into stays, unless that project goes too; its own links don''t count' ((Test-CCLinkedInto "$lk\one\packages" $linkList @("$lk\one\packages")) -and -not (Test-CCLinkedInto "$lk\one\packages" $linkList @("$lk\one\packages", "$lk\two")) -and -not (Test-CCLinkedInto "$lk\one\build" $linkList @("$lk\one\build")))
+foreach ($j in "$lk\two\packages", "$lk\one\latest") { [IO.Directory]::Delete($j) }
+# A drive that keeps nothing.
+Check 'this drive''s bin keeps files, and a network path has none' ((Get-CCBin $mv).Keeps -and -not (Get-CCBin '\\server\share\x').Keeps)
+# Agents: list, propose and status move nothing, and only what the app offers can be suggested.
+$agent = Join-Path $app 'Agent.ps1'
+$agentScan = [pscustomobject]@{ Version = 1; FinishedAt = [datetime]::UtcNow.ToString('o'); FreeBytes = 1; TotalBytes = 2; Items = @(
+    [pscustomobject]@{ Path = "$mv\movable-away"; Name = 'movable-away'; Answer = 'Safe to remove'; Reason = 'Temporary'; Consequence = 'Nothing.'; Rule = 'temp'; Bytes = 5000; SharedBytes = 0; Files = 1; Removable = $true; Latest = [datetime]::UtcNow.AddDays(-9).ToString('o') },
+    [pscustomobject]@{ Path = "$mv\changed"; Name = 'changed'; Answer = 'Not for the Recycle Bin'; Reason = 'x'; Consequence = 'x'; Rule = 'temp'; Bytes = 5000; SharedBytes = 0; Files = 1; Removable = $false; Latest = [datetime]::UtcNow.AddDays(-9).ToString('o') }) }
+New-Item -ItemType Directory -Force -Path (Join-Path $script:CCData 'scans') | Out-Null
+$agentFile = Join-Path $script:CCData 'scans\scan-20200101-000000.json'
+[IO.File]::WriteAllText($agentFile, (ConvertTo-Json -InputObject $agentScan -Depth 5))
+$listed = & $ps -NoProfile -ExecutionPolicy Bypass -File $agent list -Json | Out-String | ConvertFrom-Json
+Check 'agents get what the app offers, and nothing else' (@($listed).Count -eq 1 -and @($listed)[0].path -eq "$mv\movable-away" -and @($listed)[0].losesNothing) ($listed | ConvertTo-Json -Compress)
+$ErrorActionPreference = 'Continue'
+$no = & $ps -NoProfile -ExecutionPolicy Bypass -File $agent propose -From Codex "$mv\changed" 2>&1 | Out-String; $noCode = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+Check 'a suggestion the app wouldn''t offer is refused' ($noCode -eq 2 -and $no -match 'Not suggested' -and -not @(Get-CCProposals)) $no
+$yes = & $ps -NoProfile -ExecutionPolicy Bypass -File $agent propose -From Codex -Note 'Merged last week' "$mv\movable-away" | Out-String
+$proposals = @(Get-CCProposals)
+Check 'a suggestion waits for you, with its reason, and moves nothing' ($yes -match 'Suggested 1 item' -and $proposals.Count -eq 1 -and $proposals[0].From -eq 'Codex' -and $proposals[0].Items[0].Note -eq 'Merged last week' -and (Test-Path "$mv\movable-away")) $yes
+$json = '{"from":"Claude","items":[{"path":' + (ConvertTo-Json "$mv\movable-away") + ',"note":"why"}]}' | & $ps -NoProfile -ExecutionPolicy Bypass -File $agent propose | Out-String
+Check 'or as JSON on standard input' ($json -match 'Suggested 1 item' -and @(Get-CCProposals).Count -eq 2) $json
+Close-CCProposal $proposals[0].Id
+Check 'a closed suggestion is gone from the list' (@(Get-CCProposals).Count -eq 1)
+Remove-Item -LiteralPath $agentFile
 Check 'an hour-old command moves nothing' ((Test-Path "$mv\changed") -and $old -match 'over an hour old')
 # The window's Move to Recycle Bin runs the same script with -Yes and -Log, and reads its progress from the log.
 New-Item -ItemType Directory -Path "$mv\logged" -Force | Out-Null; Set-Content "$mv\logged\c.txt" 'fixture'

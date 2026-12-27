@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Find the gigabytes that Codex, Xcode and your build tools pile up on your Mac, and clear them in one go.</strong><br>
-  A native macOS app, and now a Windows app too. It shows what each folder is and what removing it costs. It never deletes a thing; you do.
+  A native macOS app, and now a Windows app too. It shows what each folder is and what removing it costs. It never deletes a thing: it moves what you approve to the Trash, and you empty it.
 </p>
 
 <p align="center">
@@ -43,8 +43,11 @@ Coding agents, Xcode, simulators and package managers write a lot to disk and ne
 
 1. **Scan.** It measures the places where these tools pile up data (sizes and dates), and reads git, read-only, for project folders. It reads a game file only to compare it with one of the same size in a project's ref folder.
 2. **Answer.** Every folder gets one answer, with the reason and evidence on its card.
-3. **Free Up Space.** Pick how long something must have sat untouched, filter to **Nothing lost** or group **By kind** or **By project** (a Codex worktree goes with its repository, with how many worktrees each project has), tick what you want gone, and copy one command (⇧⌘C). Review first folders with a plain reason they may go are listed too, such as a folder git ignores that nothing has touched (Not in git) or a game version PadMint has replaced. They start unticked; Select All includes them, and copying any of them asks first. Big commands, and any with Review first items, ask once before copying. Folders works the same way: tick folders, copy one command.
-4. **You run it.** Paste it in your terminal (Terminal, Ghostty, iTerm and others; the button beside Copy opens the one you pick in Settings). It moves each item to the Trash, prints what happened to each, and Context Cleaner records the cleanup in **History**. Put Back works.
+3. **Free Up Space.** Pick how long something must have sat untouched, filter to **Nothing lost** or group **By kind** or **By project** (a Codex worktree goes with its repository, with how many worktrees each project has), and tick what you want gone. Review first folders with a plain reason they may go are listed too, such as a folder git ignores that nothing has touched (Not in git) or a game version PadMint has replaced. They start unticked. The Overview has a shortcut: **Review … That Loses Nothing** takes everything that costs you nothing to one review.
+4. **Review, then Move to Trash.** Every item is checked again, and one sheet shows exactly what will go: name, full path, size, what it is and what removing it costs, with Review first items on top and what stays, and why, at the end. If any are Review first, you confirm you've looked at them. Each item is then checked once more right before it moves.
+5. **You empty the Trash.** Nothing is gone, and no space comes back, until you do. Until then **Put Back** returns one item or the whole cleanup to where it was, there or later in **History**. It never replaces anything that has taken an item's place.
+
+It's all fixed rules: sizes, dates, git, open files. No AI model decides anything.
 
 | Answer | What removing it costs |
 |---|---|
@@ -53,12 +56,12 @@ Coding agents, Xcode, simulators and package managers write a lot to disk and ne
 | 🟠 **Review first** | It may hold something that exists only there, such as files made by hand, a backup, or a folder git ignores (Not in git). Look inside first. |
 | ⚪ **Not for the Trash** | App libraries and chat history (manage them in their apps), and folders that take no space on this Mac, such as files kept only in iCloud. |
 
-Before copying, every item is checked again: anything gone, open in an app or changed since the scan is left out. So is anything holding a project's ref folder, or game files (disc images, ROMs) that can't be had again, at any depth. A game file can be had again when a project's ref folder in `~/GitHub` or `~/Developer` holds a byte-for-byte copy of it, or when it sits in build output of a project whose ref folder stays: building makes it again. A folder's name alone doesn't count inside folders tools fill, such as `node_modules` or fetched dependencies, so build folders still go. A whole Codex worktree is offered only when git has everything in it, and that's checked again too. Backups are never ticked for you, and a command never moves a whole Downloads, `~/GitHub`, `~/Developer`, virtual machine or chat history.
+Before the review and again at the move, every item is checked: anything gone, open in an app, changed since the scan, swapped for something else since you reviewed it, or linked to by another project is left out. So is anything holding a project's ref folder, or game files (disc images, ROMs) that can't be had again, at any depth. A game file can be had again when a project's ref folder in `~/GitHub` or `~/Developer` holds a byte-for-byte copy of it, or when it sits in build output of a project whose ref folder stays: building makes it again. A folder's name alone doesn't count inside folders tools fill, such as `node_modules` or fetched dependencies, so build folders still go. A whole Codex worktree is offered only when git has everything in it, and that's checked again too. Backups are never ticked for you, and Context Cleaner never moves a whole Downloads, `~/GitHub`, `~/Developer`, virtual machine or chat history.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/folders.png" alt="Folders: every folder biggest first, with its answer, and a card explaining a build folder and its old items"><br><sub><b>Folders.</b> Every folder, its answer and why. Select All, then copy one command.</sub></td>
-    <td width="50%"><img src="docs/images/history.png" alt="History: space moved to the Trash each day for 30 days, totals, and each cleanup"><br><sub><b>History.</b> What you moved to the Trash, day by day, and what each cleanup left out.</sub></td>
+    <td width="50%"><img src="docs/images/folders.png" alt="Folders: every folder biggest first, with its answer, and a card explaining a build folder and its old items"><br><sub><b>Folders.</b> Every folder, its answer and why.</sub></td>
+    <td width="50%"><img src="docs/images/history.png" alt="History: space moved to the Trash each day for 30 days, totals, and each cleanup"><br><sub><b>History.</b> What you moved to the Trash, day by day, what each cleanup left out, and Put Back.</sub></td>
   </tr>
 </table>
 
@@ -69,7 +72,7 @@ Before copying, every item is checked again: anything gone, open in an app or ch
 3. The first launch shows what a scan reads and never does. Choose **Start Full Scan**; it takes a few minutes. macOS may ask about other apps' data; either answer is fine, it only reads sizes.
 4. Open **Free Up Space**, second in the sidebar.
 
-Needs an Apple silicon Mac with macOS 14 or later. On macOS 14 the command uses Finder to move items; on 15 and later it uses macOS's `trash` tool.
+Needs an Apple silicon Mac with macOS 14 or later.
 
 **On Windows 10 or 11:** download `Context-Cleaner-…-windows.zip` from the [Windows release](https://github.com/chrissotraidis/contextcleaner/releases/tag/windows-v0.1.5), unblock and extract it, and double-click **Context Cleaner.cmd**. Nothing to install; it runs on the Windows PowerShell every Windows has. It knows Windows' own places too (WSL and Docker disks, Steam libraries, shader caches, crash dumps, Windows Update downloads), moves what you tick to the Recycle Bin, and suggests moving games and Linux to a roomier drive instead of deleting them. See [Context Cleaner for Windows](windows/README.md).
 
@@ -88,24 +91,38 @@ Turn any place off in **Settings › Coverage**, or add your own under **Your fo
 
 </details>
 
+## For agents and scripts
+
+An agent can read the list and suggest what to clear. It can't move anything: a suggestion waits in the app, goes through the same checks and the same review, and you decide.
+
+```sh
+cc="/Applications/Context Cleaner.app/Contents/MacOS/ContextCleaner"
+"$cc" scan                           # a fresh full scan, sizes and dates only
+"$cc" list --json                    # what could go, by the app's rules and its last scan
+"$cc" propose --from Codex --note "Finished release builds" PATH…
+"$cc" status                         # free space, last scan, suggestions waiting
+```
+
+`propose` takes only items from `list`; anything else is refused by name. For a note on each item, pipe in `{"from":"…","items":[{"path":"…","note":"…"}]}`. On Windows, use [`Agent.ps1`](windows/README.md#for-agents-and-scripts).
+
 <h2 id="faq">FAQ</h2>
 
 <details>
 <summary><b>Does it delete anything?</b></summary>
 
-No. There's no delete or clean button. It copies a command for you to paste; nothing moves until you run it, and nothing is gone until you empty the Trash.
+No. It moves what you approved to the Trash and never empties it. Nothing is gone until you do that yourself, and Put Back returns it until then.
 </details>
 
 <details>
-<summary><b>What does the Move-to-Trash command do?</b></summary>
+<summary><b>Can I run it in a terminal instead?</b></summary>
 
-For each item it prints `Moved`, `Already gone` or `NOT moved` with the reason, then a count. It only counts an item as moved once it's gone. Long selections read their list from a file the app saves, so the command stays one short line.
+Yes: **Copy as Command** copies one command that does the move. For each item it prints `Moved`, `Already gone` or `NOT moved` with the reason, then a count. It only counts an item as moved once it's gone. Long selections read their list from a file the app saves, so the command stays one short line.
 </details>
 
 <details>
 <summary><b>What's the difference between Safe to remove, Rebuildable and Review first?</b></summary>
 
-Safe to remove and Rebuildable lose nothing. Safe to remove means its project is finished or it's sat unused for weeks. Rebuildable means you still use it, so you'll wait for it to be rebuilt. Review first means it may hold something that exists nowhere else, so open it before removing it; once you have, Folders can include it in the same command.
+Safe to remove and Rebuildable lose nothing. Safe to remove means its project is finished or it's sat unused for weeks. Rebuildable means you still use it, so you'll wait for it to be rebuilt. Review first means it may hold something that exists nowhere else, so open it before removing it.
 </details>
 
 <details>
@@ -129,7 +146,7 @@ No. No accounts or analytics, and nothing about your folders leaves your Mac. Sc
 <details>
 <summary><b>Is it safe to paste its commands?</b></summary>
 
-Each command checks every item again when you copy it, quotes every name so the shell reads it as text, never moves a link, and stops working after an hour. Git is only ever read, with every setting that could run a program switched off. [SECURITY.md](SECURITY.md) has the details.
+Every item is checked again when you copy it, and the command, quotes every name so the shell reads it as text, never moves a link, and stops working after an hour. Git is only ever read, with every setting that could run a program switched off. [SECURITY.md](SECURITY.md) has the details.
 </details>
 
 <details>
@@ -145,7 +162,7 @@ No dependencies; needs Xcode on Apple silicon.
 ```sh
 git clone https://github.com/chrissotraidis/contextcleaner.git && cd contextcleaner
 bash build-version.sh /absolute/path/to/new-output      # app, DMG and SHA-256
-bash test-preserving.sh /absolute/path/to/new-tests     # 483 checks, fixtures only
+bash test-preserving.sh /absolute/path/to/new-tests     # fixtures only
 ```
 
 More: [changelog](docs/CHANGELOG.md) · [design notes](docs/DESIGN.md) · [validation records](docs/validation)

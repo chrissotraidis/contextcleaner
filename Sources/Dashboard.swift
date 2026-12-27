@@ -401,6 +401,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 14) {
                     // Freshness and counts first, so you know how current everything below is.
                     StatusLine(model: model)
+                    ProposalNotice(model: model)
                     // Free space now, and how much you can get back.
                     HStack(alignment: .top, spacing: 16) {
                         CapacityRing(model: model).padding(16).frame(width: 210).frame(maxHeight: .infinity, alignment: .topLeading).background(.background.secondary)
@@ -709,43 +710,70 @@ struct FreeUpView: View {
         GeometryReader { geometry in
             VStack(alignment: .leading, spacing: 10) {
                 StatusLine(model: model)
+                ProposalNotice(model: model)
                 StartPanel(model: model, listHeight: max(260, geometry.size.height - 230))
             }.padding(.horizontal, 22).padding(.bottom, 12)
         }
     }
 }
-/// On the Overview: what's waiting in Free Up Space, by what removing it costs, one click from it.
+/// On the Overview: what you can get back without losing anything, kind by kind, each one click from its review.
 struct FreeUpSummary: View {
     @ObservedObject var model: CleanerModel
     var body: some View {
         let list = model.suggestionList
-        let total = list.reduce(Int64(0)) { $0 + $1.bytes }
         let free = list.filter(\.losesNothing), review = list.filter { !$0.losesNothing }
-        HStack(spacing: 14) {
-            Image(systemName: "checklist").font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(list.isEmpty ? "Nothing has sat untouched for \(quietPhrase(model.quietHours))" : "\(byteLabel(total)) untouched for \(quietPhrase(model.quietHours)) or longer")
-                    .font(.title3.weight(.semibold)).monospacedDigit()
-                HStack(spacing: 12) {
-                    if !free.isEmpty { HStack(spacing: 5) { Circle().fill(Verdict.safe.tint).frame(width: 8, height: 8); Text("Nothing lost \(byteLabel(free.reduce(Int64(0)) { $0 + $1.bytes }))").monospacedDigit() } }
-                    if !review.isEmpty { HStack(spacing: 5) { Circle().fill(Verdict.check.tint).frame(width: 8, height: 8); Text("Review first \(byteLabel(review.reduce(Int64(0)) { $0 + $1.bytes }))").monospacedDigit() } }
-                    Text("\(list.count) \(list.count == 1 ? "item" : "items")").foregroundStyle(.secondary)
-                }.font(.callout)
-                // What a shorter time adds, as in Free Up Space: on a filling disk, a month can hide most of it.
-                let shorter = model.shorterWindows(atLeastGiB: 0)
-                if !shorter.isEmpty {
-                    HStack(spacing: 10) {
-                        ForEach(shorter, id: \.hours) { w in
-                            Button("Untouched for \(w.hours == 24 ? "1 day" : "1 week") adds \(byteLabel(w.bytes))") { model.showFreeUp(quietHours: w.hours) }
-                                .buttonStyle(.link).help("Opens Free Up Space listing what has sat untouched for \(quietPhrase(w.hours)) or longer")
-                        }
-                    }.font(.caption).monospacedDigit()
+        let back = model.freed(free), quiet = quietPhrase(model.quietHours)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                Image(systemName: "checklist").font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(list.isEmpty ? "Nothing has sat untouched for \(quiet)" : free.isEmpty ? "\(byteLabel(model.freed(review))) to look through" : "Get \(byteLabel(back)) back and lose nothing")
+                        .font(.title3.weight(.semibold)).monospacedDigit()
+                    if !free.isEmpty, let volume = model.volume {
+                        Text("\(byteLabel(volume.free)) free now, about \(byteLabel(min(volume.free + back, volume.total))) after you empty the Trash. Untouched for \(quiet) or longer.")
+                            .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                    }
                 }
+                Spacer()
+                // The whole job from here: everything that loses nothing, checked and listed for you to approve.
+                if !free.isEmpty { trashButton(free, prominent: true, label: "Review \(free.count == 1 ? "It" : "All \(free.count)")…") }
+                Button { model.showFreeUp() } label: { Label("Choose Items", systemImage: "arrow.right") }.help("Tick what to remove in Free Up Space")
             }
-            Spacer()
-            Button { model.showFreeUp() } label: { Label("Free Up Space", systemImage: "arrow.right") }.buttonStyle(.borderedProminent)
-                .help("Tick what to remove and copy one Terminal command")
+            if !free.isEmpty { kinds(free) }
+            HStack(spacing: 12) {
+                if !review.isEmpty { HStack(spacing: 5) { Circle().fill(Verdict.check.tint).frame(width: 8, height: 8); Text("Review first: \(byteLabel(model.freed(review))) more in \(review.count) \(review.count == 1 ? "item" : "items")") } }
+                // What a shorter time adds, as in Free Up Space: on a filling disk, a month can hide most of it.
+                ForEach(model.shorterWindows(atLeastGiB: 0), id: \.hours) { w in
+                    Button("Untouched for \(w.hours == 24 ? "1 day" : "1 week") adds \(byteLabel(w.bytes))") { model.showFreeUp(quietHours: w.hours) }
+                        .buttonStyle(.link).help("Opens Free Up Space listing what has sat untouched for \(quietPhrase(w.hours)) or longer")
+                }
+            }.font(.caption).monospacedDigit()
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(.background.secondary)
+    }
+    /// The four biggest kinds, biggest first, and the rest in one line.
+    private func kinds(_ free: [Suggestion]) -> some View {
+        let groups: [KindGroup] = Dictionary(grouping: free, by: \.kind).map { KindGroup(kind: $0.key, items: $0.value) }
+            .sorted { a, b in let x = model.freed(a.items), y = model.freed(b.items); return x == y ? a.kind < b.kind : x > y }
+        let top = Array(groups.prefix(4)), rest: [Suggestion] = groups.dropFirst(4).flatMap(\.items)
+        let most: Int64 = max(top.first.map { model.freed($0.items) } ?? 1, 1)
+        return VStack(spacing: 6) {
+            ForEach(top) { group in line(group.kind, group.items, model.freed(group.items), most) }
+            if !rest.isEmpty { line("Other kinds", rest, model.freed(rest), most) }
+        }
+    }
+    private func line(_ kind: String, _ items: [Suggestion], _ bytes: Int64, _ most: Int64) -> some View {
+        HStack(spacing: 12) {
+            Text(kind).frame(width: 210, alignment: .leading).lineLimit(1)
+            GeometryReader { space in
+                RoundedRectangle(cornerRadius: 3).fill(Verdict.safe.tint).frame(width: max(3, space.size.width * min(1, Double(bytes) / Double(most))))
+            }.frame(height: 8).accessibilityHidden(true)
+            Text("\(items.count) \(items.count == 1 ? "item" : "items")").foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
+            Text(byteLabel(bytes)).frame(width: 90, alignment: .trailing)
+            trashButton(items, prominent: false, label: "Review…")
+        }.font(.callout).monospacedDigit()
+    }
+    private func trashButton(_ items: [Suggestion], prominent: Bool, label: String) -> some View {
+        TrashButton(paths: items.map(\.path), sizes: Dictionary(items.map { ($0.path, $0.bytes) }, uniquingKeysWith: { a, _ in a }), prominent: prominent, label: label)
     }
 }
 struct KindGroup: Identifiable { let kind: String; let items: [Suggestion]; var id: String { kind } }
@@ -782,14 +810,13 @@ struct StartPanel: View {
         let shown = groups.flatMap(\.items)
         let chosen = list.filter { model.selectedSuggestions.contains($0.path) }
         let chosenBytes = chosen.reduce(Int64(0)) { $0 + $1.bytes }
-        let chosenReview = chosen.filter { !$0.losesNothing }
         let selectable = shown.filter { !$0.backup }
         let allTicked = !selectable.isEmpty && selectable.allSatisfy { model.selectedSuggestions.contains($0.path) }
         VStack(alignment: .leading, spacing: 10) {
             // The total, then what to list and in what order, then what removing costs.
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(list.isEmpty ? (everything.isEmpty ? "Nothing has sat untouched that long" : "Nothing \(atLeast) GiB or bigger has sat untouched that long") : byteLabel(list.reduce(Int64(0)) { $0 + $1.bytes }) + " you could get back")
+                    Text(list.isEmpty ? (everything.isEmpty ? "Nothing has sat untouched that long" : "Nothing \(atLeast) GiB or bigger has sat untouched that long") : byteLabel(model.freed(list)) + " you could get back")
                         .font(.title2.weight(.semibold)).monospacedDigit().lineLimit(1)
                     if !list.isEmpty {
                         Text("\(list.count) \(list.count == 1 ? "item" : "items")\(atLeast > 0 ? " of \(atLeast) GiB or more" : "") untouched for \(quietPhrase(model.quietHours)) or longer")
@@ -862,8 +889,7 @@ struct StartPanel: View {
                     Text("\(chosen.count) ticked · \(byteLabel(chosenBytes))").font(.callout.weight(.semibold)).monospacedDigit()
                     Button("Clear") { model.selectedSuggestions = [] }.controlSize(.small)
                 }
-                TrashCopyButton(paths: chosen.map(\.path), bytes: chosenBytes, prominent: true, shortcut: true,
-                                confirm: trashConfirmation(count: chosen.count, bytes: chosenBytes, review: chosenReview.count, reviewBytes: chosenReview.reduce(Int64(0)) { $0 + $1.bytes }))
+                TrashButton(paths: chosen.map(\.path), sizes: Dictionary(chosen.map { ($0.path, $0.bytes) }, uniquingKeysWith: { a, _ in a }), prominent: true)
             }.padding(.horizontal, 10).padding(.vertical, 7).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             ScrollView {
                 LazyVStack(spacing: 2) {
@@ -1011,7 +1037,7 @@ private struct SuggestionRow: View {
             if let detail = s.detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             if let peek = model.peeks[s.path] {
                 if let games = peek.games {
-                    Label("Holds \(games). A Trash command leaves it out.", systemImage: "gamecontroller").font(.caption.weight(.semibold)).foregroundStyle(Color.caution)
+                    Label("Holds \(games). It stays out of the Trash.", systemImage: "gamecontroller").font(.caption.weight(.semibold)).foregroundStyle(Color.caution)
                 }
                 if peek.state == .limited { Text("Too big to look through quickly. Show it in Finder to see what's inside.").font(.caption).foregroundStyle(.secondary) }
                 else if peek.state == .missing { Text("It's no longer there.").font(.caption).foregroundStyle(.secondary) }
@@ -1186,7 +1212,7 @@ private struct ElsewhereRow: View {
                     Text("\(idle.count) \(idle.count == 1 ? "project is" : "projects are") backed up and unchanged for a month: \(byteLabel(bytes)) with build folders. Nothing in \(idle.count == 1 ? "it" : "them") exists only on this Mac.")
                         .font(.caption).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    TrashCopyButton(paths: idle.map(\.path), sizes: Dictionary(idle.map { ($0.path, $0.totalBytes) }, uniquingKeysWith: { a, _ in a }),
+                    TrashButton(paths: idle.map(\.path), sizes: Dictionary(idle.map { ($0.path, $0.totalBytes) }, uniquingKeysWith: { a, _ in a }),
                                     seen: Dictionary(idle.compactMap { item in item.modified.map { (item.path, $0) } }, uniquingKeysWith: { a, _ in a }), backedUp: idle.map(\.path))
                 }.padding(8).background(Color.stable.opacity(0.08), in: RoundedRectangle(cornerRadius: 6)).padding(.leading, indent)
             }

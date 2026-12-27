@@ -98,17 +98,17 @@ struct FolderRow: Identifiable {
     /// Reads Xcode's simulator list in the background. Never changes simulators.
     func loadSimDevices() {
         DispatchQueue.global(qos: .utility).async {
-            guard developerToolsInstalled else { return }
+            guard developerToolsInstalled else { DispatchQueue.main.async { self.simsRead = true }; return }
             let process = Process(), pipe = Pipe()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
             process.arguments = ["simctl", "list", "devices", "-j"]
             process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
-            guard (try? process.run()) != nil else { return }
+            guard (try? process.run()) != nil else { DispatchQueue.main.async { self.simsRead = true }; return }
             let data = readAll(pipe)
             process.waitUntilExit()
             let devices = process.terminationStatus == 0 ? parseSimDevices(data) : [:]
             // Apps inside are read again when asked for, so a refreshed list never shows an old app.
-            DispatchQueue.main.async { self.simDevices = devices; self.simApps = [:] }
+            DispatchQueue.main.async { self.simsRead = true; self.simDevices = devices; self.simApps = [:] }
         }
     }
     /// The apps in each test device, by device ID, read when a device's card or the Devices card is shown. Read-only.
@@ -140,6 +140,7 @@ struct FolderRow: Identifiable {
                 if let date = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.creationDateKey]).creationDate { born[path] = date }
             }
             DispatchQueue.main.async {
+                self.goneRead = true
                 if missing != self.gone { self.gone = missing }
                 if files != self.fileOnly { self.fileOnly = files }
                 if born != self.created { self.created = born }
@@ -176,6 +177,14 @@ struct FolderRow: Identifiable {
             held.short = "Checking git…"
             value = held
         }
+        // A PadMint test build loses nothing only while git says nobody worked in its copy of the source.
+        if isPlayerCheck((path as NSString).lastPathComponent), value.verdict == .rebuild, !projectsRead || playerCheckEdits[path] != nil {
+            let only = playerCheckEdits[path]
+            var held = Advice(verdict: .check, reason: only.map { $0 + ", so this PadMint test build may hold work that's nowhere else. Save what you need from it first." } ?? "Checking whether anyone worked in this test build. " + value.reason,
+                              howTo: value.howTo, command: value.command, lastUsed: value.lastUsed)
+            held.short = only == nil ? "Checking git…" : "Test build with changes"
+            value = held
+        }
         // An older dated backup with a newer one of the same name beside it, read from the folder it sits in.
         let name = (path as NSString).lastPathComponent
         if value.verdict == .check, m.profile.category == .backup || looksIrreplaceable(name),
@@ -192,6 +201,8 @@ struct FolderRow: Identifiable {
     /// a project's ref folder, or build output made from one, and what holds the rest. Read in the background after a scan.
     @Published private(set) var gameCopies: [String: GameRelease] = [:] { didSet { discoveryVersion += 1 } }
     @Published private(set) var checkingGameCopies = false
+    /// The ref folders of the projects in this home folder.
+    private lazy var keptGames = home == NSHomeDirectory() ? KeptGameFiles.shared : KeptGameFiles(home: home)
     /// The scan each look was made for, so a folder is looked through again only after it's scanned again.
     private var gameCopiesSeen: [String: Date] = [:]
     /// Looks through every scanned folder holding game files, against the ref folders in ~/GitHub and ~/Developer. Read-only:
@@ -202,14 +213,15 @@ struct FolderRow: Identifiable {
             holdsGameFiles(m) && !gone.contains(m.profile.path) && looksThroughForGameFiles(m.profile.path, folder: m) && gameCopiesSeen[m.profile.path] != m.observedAt
         }
         guard !targets.isEmpty else { return }
+        let kept = keptGames
         checkingGameCopies = true
         DispatchQueue.global(qos: .utility).async {
-            KeptGameFiles.shared.refresh()
+            kept.refresh()
             // Four at a time, as a scan reads folders.
             let turn = DispatchSemaphore(value: 4)
             let releases = parallelMap(targets) { m -> GameRelease in
                 turn.wait(); defer { turn.signal() }
-                return lookForGames(m.profile.path, limit: 5_000_000, seconds: 120, kept: .shared).release
+                return lookForGames(m.profile.path, limit: 5_000_000, seconds: 120, kept: kept).release
             }
             DispatchQueue.main.async {
                 var copies = self.gameCopies
@@ -221,6 +233,8 @@ struct FolderRow: Identifiable {
     }
     /// What git has of each whole Codex worktree folder, keyed by the folder. Read-only.
     @Published var worktrees: [String: RepoBackup] = [:] { didSet { discoveryVersion += 1 } }
+    /// What only a PadMint test build holds, for the ones someone worked in, by folder. Read-only.
+    @Published private(set) var playerCheckEdits: [String: String] = [:] { didSet { discoveryVersion += 1 } }
     /// Whether git activity has been read at least once since launch.
     private(set) var projectsRead = false
     private var projectRoots: [String: String] = [:]
@@ -229,6 +243,7 @@ struct FolderRow: Identifiable {
     func refreshProjects() {
         let home = home
         let paths = Array(Set((latest.map(\.profile) + discovery.profiles).filter { [.workspace, .buildOutput].contains($0.category) && !$0.path.contains("/DerivedData") }.map(\.path)))
+        let checks = latest.map(\.profile.path).filter { isPlayerCheck(($0 as NSString).lastPathComponent) }
         DispatchQueue.global(qos: .utility).async {
             let blocked = gitTool.path == nil && gitTool.licenseBlocked
             DispatchQueue.main.async { self.gitBlocked = blocked }
@@ -248,7 +263,11 @@ struct FolderRow: Identifiable {
             let backups = parallelMap(folders) { worktreeRepository($0).map(readRepoBackup) }
             var states: [String: RepoBackup] = [:]
             for (index, folder) in folders.enumerated() { if let backup = backups[index] { states[folder] = backup } }
-            DispatchQueue.main.async { self.projectRoots = roots; self.projectsRead = true; self.worktrees = states; self.projects = activity }
+            let only = parallelMap(checks, onlyInPlayerCheck)
+            var edits: [String: String] = [:]
+            for (index, path) in checks.enumerated() where missingPaths([path]).isEmpty { edits[path] = only[index] }
+            let worked = edits
+            DispatchQueue.main.async { self.projectRoots = roots; self.projectsRead = true; self.playerCheckEdits = worked; self.worktrees = states; self.projects = activity }
         }
     }
     func deviceAdvice(_ device: SimDevice) -> Advice {
@@ -575,7 +594,8 @@ struct FolderRow: Identifiable {
     let store: AppendStore?
     var cancellation = Cancellation()
     var inspectionCancellation = Cancellation()
-    init(home: String = homeDirectory, dataRoot: URL? = demoDataRoot) {
+    /// watching is false when a terminal only asks for the list: nothing else is looked at or followed.
+    init(home: String = homeDirectory, dataRoot: URL? = demoDataRoot, watching: Bool = true) {
         self.home = home
         do {
             let root = dataRoot ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Context Cleaner")
@@ -595,18 +615,20 @@ struct FolderRow: Identifiable {
         for record in records { for item in record.measurements { saved[item.profile.path] = item.profile } }
         discovery = Discovery(profiles: saved.values.sorted { $0.path < $1.path }, notes: ["Showing saved locations. Discovery runs only when requested. Coverage is recognized development/cache locations and your selected roots, not the whole disk."])
         recordCapacityIfDue()
-        NotificationCenter.default.addObserver(forName: .copyTrash, object: nil, queue: .main) { [weak self] note in
+        NotificationCenter.default.addObserver(forName: .reviewTrash, object: nil, queue: .main) { [weak self] note in
             guard let paths = note.userInfo?["paths"] as? [String] else { return }
-            let bytes = note.userInfo?["bytes"] as? Int64
             let sizes = note.userInfo?["sizes"] as? [String: Int64] ?? [:]
             let seen = note.userInfo?["seen"] as? [String: Date] ?? [:]
             let backedUp = note.userInfo?["backedUp"] as? [String] ?? []
-            MainActor.assumeIsolated { self?.copyTrash(paths, bytes: bytes, sizes: sizes, seen: seen, backedUp: backedUp) }
+            MainActor.assumeIsolated { self?.startReview(paths, sizes: sizes, seen: seen, backedUp: backedUp) }
         }
         loadSimDevices()
         refreshGone()
         refreshProjects()
+        // A terminal gets its answer without the look through game folders, which takes minutes: those stay Review first.
+        guard watching else { return }
         refreshGameCopies()
+        followTrash(); loadProposals()
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.considerLookingElsewhere() }
     }
     // Derived state is rebuilt only when its inputs change; SwiftUI reads these many times per frame.
@@ -886,6 +908,20 @@ struct FolderRow: Identifiable {
         suggestionCache = (key, value)
         return value
     }
+    private var freedCache: (key: String, value: [Int: Int64]) = ("", [:])
+    /// What removing these together gives back once you empty the Trash. Less than their sizes when they share copies.
+    func freed(_ items: [(path: String, bytes: Int64)]) -> Int64 {
+        let key = "\(recordsVersion)|\(discoveryVersion)"
+        if freedCache.key != key { freedCache = (key, [:]) }
+        var hasher = Hasher(); for item in items { hasher.combine(item.path); hasher.combine(item.bytes) }
+        let set = hasher.finalize()
+        if let known = freedCache.value[set] { return known }
+        let byPath = Dictionary(latest.map { ($0.profile.path, $0) }, uniquingKeysWith: { a, _ in a })
+        let value = freedBytes(items) { byPath[$0] }
+        freedCache.value[set] = value
+        return value
+    }
+    func freed(_ list: [Suggestion]) -> Int64 { freed(list.map { ($0.path, $0.bytes) }) }
     /// Free up space's list for one untouched time, the same way the list is built.
     private func computeSuggestions(quietHours: Int) -> [Suggestion] {
         let items = baseMeasures().filter { !isExcluded($0.profile.path) }
@@ -922,7 +958,7 @@ struct FolderRow: Identifiable {
     }
     /// Paths a Trash command moved since the last scan. Cleared when a scan is saved.
     /// A quick look inside one Free Up Space item: what fills it, read when you open its row. Sizes and dates only.
-    /// games is set only for an item the check before copying looks through, so "a Trash command leaves it out" is true.
+    /// games is set only for an item the check before a move looks through, so "It stays out of the Trash" is true.
     struct Peek { let children: [ChildSummary]; let kinds: [FileTypeSummary]; let state: MeasurementState; let games: String?; var at = Date() }
     @Published private(set) var peeks: [String: Peek] = [:]
     @Published private(set) var peeking: Set<String> = []
@@ -1043,81 +1079,358 @@ struct FolderRow: Identifiable {
         let parent = URL(fileURLWithPath: path).deletingLastPathComponent().path, name = URL(fileURLWithPath: path).lastPathComponent
         return latest.first(where: { $0.profile.path == parent })?.contents?.children.first(where: { $0.name == name })?.bytes ?? 0
     }
-    /// Rechecks the folders, then copies one Move-to-Trash command for those that pass, and watches them so you can see it worked.
-    /// A folder is left out if it's gone, open in an app, or changed since the scan. Context Cleaner never runs the command.
-    func copyTrash(_ paths: [String], bytes: Int64? = nil, sizes known: [String: Int64] = [:], seen knownSeen: [String: Date] = [:], backedUp: [String] = []) {
-        let state = TrashCopyState.shared
-        guard !paths.isEmpty, !state.checking else { return }
-        var sizes: [String: Int64] = [:]
-        for path in paths { sizes[path] = known[path] ?? knownBytes(path) }
-        if paths.count == 1, let bytes, sizes[paths[0]] == 0 { sizes[paths[0]] = bytes }
-        // Paths that may never be in a command are left out before anything is read.
+    /// What a check found: what may go, and what stays with why.
+    typealias CheckResult = (ready: [String], leftOut: [String: LeftOut])
+    /// Checks each item against every rule, reading the disk now. The one check behind the review, the move and a copied
+    /// command. An item is left out if it's gone, open in an app, changed since the scan, holds a project's ref folder or game
+    /// files that can't be had again, has something only in it that git doesn't keep, or is linked to by a project that stays.
+    func check(_ paths: [String], seen knownSeen: [String: Date] = [:], backedUp: [String] = [], then: @escaping @MainActor (CheckResult) -> Void) {
+        let home = home, kept = keptGames
+        // Paths that may never go are left out before anything is read.
         let roots = Coverage.temporaryRoots()
-        // A virtual machine's drive is never moved, however it was ticked: read the machines' settings now.
-        let machineDisks = parallelsMachines(home: home).disks
-        // A project's ref folder, or a folder holding one, is never moved: it may hold the only copy of what the project builds from.
-        let originals = Set(paths.filter { isOriginals($0) || containsOriginals($0) })
-        let allowed = { (path: String) in !originals.contains(path) && pathFitsCommand(path, home: self.home, temporary: roots) && vmDisk(in: path, disks: machineDisks) == nil }
-        let refused = paths.filter { !allowed($0) && !originals.contains($0) }
         // A simulator Xcode lists often has no scan date; xcrun simctl delete itself refuses a device that's running.
-        let now = Date()
-        let items = paths.filter(allowed).map { (path: $0, seen: simulatorID($0) != nil ? now : knownSeen[$0] ?? seenDate($0)) }
+        let now = Date(), devices = Set(paths.filter { simulatorID($0) != nil })
+        let seen = Dictionary(paths.map { ($0, devices.contains($0) ? now : knownSeen[$0] ?? seenDate($0)) }, uniquingKeysWith: { a, _ in a })
         // Worktrees offered because git had everything in them get the same git check again, in full.
-        let cleanTrees = paths.filter { isWorktreeFolder($0) && worktrees[$0]?.keepsEverything == true }
+        let cleanTrees = Set(paths.filter { isWorktreeFolder($0) && worktrees[$0]?.keepsEverything == true })
+        // PadMint test builds someone worked in are offered as Review first, so they go once you've looked.
+        let worked = Set(playerCheckEdits.keys)
         // Every item is walked for game files and ref-style folders, at any depth, except caches tools own and simulators.
         let byPath = Dictionary(latest.map { ($0.profile.path, $0) }, uniquingKeysWith: { a, _ in a })
         let gameChecked = Set(paths.filter { walkedForGameFiles($0, byPath) })
-        state.start(paths)
         DispatchQueue.global(qos: .userInitiated).async {
+            // A virtual machine's drive is never moved, however it was ticked: read the machines' settings now.
+            let machineDisks = parallelsMachines(home: home).disks
+            // A project's ref folder, or a folder holding one, is never moved: it may hold the only copy of what the project builds from.
+            let originals = Set(paths.filter { isOriginals($0) || containsOriginals($0, home: home) })
+            let allowed = paths.filter { !originals.contains($0) && pathFitsCommand($0, home: home, temporary: roots) && vmDisk(in: $0, disks: machineDisks) == nil }
             let snapshot = ActivitySnapshot.capture()
-            var result = recheck(items, open: snapshot.available ? snapshot.observations : nil)
-            // Without knowing which files apps have open, nothing is copied.
-            if !snapshot.available { for path in result.ready { result.leftOut[path] = .unchecked }; result.ready = [] }
-            for path in refused { result.leftOut[path] = .unsafe }
-            for path in originals { result.leftOut[path] = .originals }
+            var result: CheckResult = recheck(allowed.map { (path: $0, seen: seen[$0] ?? nil) }, open: snapshot.available ? snapshot.observations : nil)
+            func leaveOut(_ path: String, _ why: LeftOut) { result.ready.removeAll { $0 == path }; result.leftOut[path] = why }
+            // Without knowing which files apps have open, nothing goes.
+            if !snapshot.available { for path in result.ready { leaveOut(path, .unchecked) } }
+            for path in Set(paths).subtracting(allowed) { result.leftOut[path] = originals.contains(path) ? .originals : .unsafe }
             // Disc images, ROMs or a ref folder anywhere inside: left out, however the item was ticked. One too big to walk
             // in time is left out too, since what's in it can't be promised.
             let walked = result.ready.filter { gameChecked.contains($0) }
             // Copies of game files kept in a ref folder, and build output made from one, don't hold an item back.
-            if !walked.isEmpty { KeptGameFiles.shared.refresh(maxAge: 1800) }
+            if !walked.isEmpty { kept.refresh(maxAge: 1800) }
             // Four at a time, as a scan reads folders. All at once they slow each other until big ones run out of
             // time and are left out as too big, though each is quick on its own.
             let turn = DispatchSemaphore(value: 4)
-            let games = parallelMap(walked) { path -> GameCheck in turn.wait(); defer { turn.signal() }; return gameDataInside(path, kept: .shared) }
+            let games = parallelMap(walked) { path -> GameCheck in turn.wait(); defer { turn.signal() }; return gameDataInside(path, kept: kept) }
             for (index, path) in walked.enumerated() {
                 switch games[index] {
                 case .none: continue
-                case .found: result.leftOut[path] = .gameFiles
-                case .unchecked: result.leftOut[path] = .tooBigToCheck
-                case .unreadable: result.leftOut[path] = .unreadable
+                case .found: leaveOut(path, .gameFiles)
+                case .unchecked: leaveOut(path, .tooBigToCheck)
+                case .unreadable: leaveOut(path, .unreadable)
                 }
-                result.ready.removeAll { $0 == path }
             }
+            // A PadMint test build offered as nothing lost must still hold nothing of its own; so must one an item is in.
+            for path in result.ready { if let test = playerCheckHolding(path), test != path || !worked.contains(path), onlyInPlayerCheck(test) != nil { leaveOut(path, .changed) } }
             // Projects offered as backed up must still be: git is asked again, in full.
             let projects = backedUp.filter { result.ready.contains($0) }
             let projectStates = parallelMap(projects, readRepoBackup)
-            for (index, path) in projects.enumerated() where !projectStates[index].removable {
-                result.ready.removeAll { $0 == path }; result.leftOut[path] = .changed
+            for (index, path) in projects.enumerated() where !projectStates[index].removable { leaveOut(path, .changed) }
+            // A clean worktree goes only if git still has everything: a new uncommitted change or a new file git doesn't keep,
+            // anywhere inside, leaves it out. So does a copy whose bytes differ from the checkout's, or whose original goes too.
+            let trees = result.ready.filter { cleanTrees.contains($0) }, moving = Set(result.ready)
+            let fresh = parallelMap(trees) { tree -> (state: RepoBackup?, kept: Bool) in
+                guard let repository = worktreeRepository(tree) else { return (nil, false) }
+                let state = readRepoBackup(repository)
+                let copies = state.copiedIgnored.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
+                let same = copies.allSatisfy { copy in
+                    guard let main = state.mainRepository, !hasAncestor(in: moving, main + "/" + copy) else { return false }
+                    return sameBytes(repository + "/" + copy, in: main + "/" + copy)
+                }
+                return (state, state.keepsEverything && same)
             }
-            // A clean worktree goes only if git still has everything: a new uncommitted change or a new file git
-            // doesn't keep, anywhere inside, leaves it out.
-            let trees = cleanTrees.filter { result.ready.contains($0) }
-            let fresh = parallelMap(trees) { worktreeRepository($0).map(readRepoBackup) }
-            for (index, path) in trees.enumerated() where fresh[index]?.keepsEverything != true {
-                result.ready.removeAll { $0 == path }; result.leftOut[path] = .changed
+            for (index, path) in trees.enumerated() where !fresh[index].kept { leaveOut(path, .changed) }
+            // Links from a project or worktree that stays: leaving one out may keep another it links into, so look until it settles.
+            if result.ready.contains(where: { isWorktreeFolder($0) || projectName(of: $0, home: home) != nil }) {
+                let links = projectLinks(home: home)
+                while true {
+                    let held = linkedInto(result.ready, links: links)
+                    if held.isEmpty { break }
+                    for path in held { leaveOut(path, .linked) }
+                }
             }
+            let found = result
             DispatchQueue.main.async {
                 // What git just said replaces what it said at the scan, so the row's answer is current too.
                 if !trees.isEmpty {
                     var states = self.worktrees
-                    for (index, path) in trees.enumerated() { states[path] = fresh[index] }
+                    for (index, path) in trees.enumerated() { states[path] = fresh[index].state }
                     self.worktrees = states
                 }
-                self.finishCopy(paths, result, sizes: sizes)
+                then(found)
             }
         }
     }
-    private func finishCopy(_ paths: [String], _ result: (ready: [String], leftOut: [String: LeftOut]), sizes: [String: Int64]) {
+
+    // MARK: Review, move, put back
+
+    /// Everything about to go to the Trash, for you to read before it does.
+    struct TrashReview: Identifiable {
+        enum Stage { case checking, ready, moving, done }
+        struct Item: Identifiable {
+            var id: String { path }
+            let path: String, name: String, bytes: Int64
+            let cost: Verdict
+            /// Why it's listed, and what removing it costs, in the app's own words; then what an agent said about it.
+            let why: String, detail: String?, note: String?
+            /// Which file on disk was reviewed, so nothing that took its place since is ever moved.
+            let identity: String?
+            /// What sort of thing it is, so a long list is reviewed a group at a time.
+            var kind = "Other"
+            var ticked = true
+            var losesNothing: Bool { cost == .safe || cost == .rebuild }
+        }
+        let id = UUID().uuidString
+        var stage = Stage.checking
+        var paths: [String]
+        var from: Proposal? = nil
+        var sizes: [String: Int64], seen: [String: Date], backedUp: [String]
+        var items: [Item] = []
+        var leftOut: [String: LeftOut] = [:]
+        var checkedAt: Date?
+        /// The item moving now, and how many are done.
+        var moving: String?
+        var finished = 0
+        var chosen: [Item] { items.filter(\.ticked) }
+        var bytes: Int64 { chosen.reduce(0) { $0 + $1.bytes } }
+    }
+    @Published var review: TrashReview?
+    /// Checks items now, then shows what would go to the Trash and what stays. Nothing moves until you choose Move to Trash there.
+    func startReview(_ paths: [String], sizes known: [String: Int64] = [:], seen: [String: Date] = [:], backedUp: [String] = [], from proposal: Proposal? = nil) {
+        guard !paths.isEmpty, review.map({ $0.stage != .moving }) ?? true else { return }
+        var sizes: [String: Int64] = [:]
+        for path in paths { sizes[path] = known[path] ?? knownBytes(path) }
+        // An item inside another goes with it.
+        let all = Set(paths)
+        let outer = all.filter { !hasAncestor(in: all.subtracting([$0]), $0) }.sorted()
+        let next = TrashReview(paths: outer, from: proposal, sizes: sizes, seen: seen, backedUp: backedUp)
+        // One sheet at a time: close Everything else before this one opens.
+        showingElsewhere = false
+        review = next
+        // An agent's suggestion must be something the app lists itself, whatever the agent says about it.
+        let refused = proposal == nil ? [] : outer.filter { path in !(offered(path)) }
+        check(outer.filter { !refused.contains($0) }, seen: seen, backedUp: backedUp) { result in
+            guard self.review?.id == next.id else { return }
+            var left = result.leftOut
+            for path in refused { left[path] = fileIdentity(path) == nil ? .gone : .unsafe }
+            // Xcode deletes a test device outright, so it can't be put back: it goes only by a command you copy.
+            let devices = result.ready.filter { self.simulatorID($0) != nil }
+            for path in devices { left[path] = .device }
+            let notes = Dictionary((proposal?.items ?? []).map { (normalized($0.path), $0.note) }, uniquingKeysWith: { a, _ in a })
+            self.review?.items = result.ready.filter { left[$0] == nil }.map { self.reviewItem($0, bytes: sizes[$0] ?? 0, backedUp: backedUp.contains($0), note: notes[$0] ?? nil) }.sorted { $0.bytes > $1.bytes }
+            self.review?.leftOut = left
+            self.review?.checkedAt = Date()
+            self.review?.stage = .ready
+            let gone = Set(left.filter { $0.value == .gone }.map(\.key))
+            if !gone.isEmpty { self.selectedSuggestions.subtract(gone); self.vanished.formUnion(gone); self.refreshGone() }
+        }
+    }
+    /// Whether the app itself would offer this: in Free Up Space at its shortest time, or a scanned folder that may go.
+    func offered(_ path: String) -> Bool {
+        if let m = latest.first(where: { $0.profile.path == path }) { return mayTrashWhole(m) }
+        return allSuggestions[path] != nil
+    }
+    /// Free Up Space's list for one untouched time, for the command line. Your own choice of time isn't changed.
+    @discardableResult func quietHours(_ hours: Int) -> [Suggestion] { computeSuggestions(quietHours: hours) }
+    /// Whether everything the answers depend on has been read since launch: git, gone folders, and simulators.
+    var answersReady: Bool { projectsRead && goneRead && simsRead }
+    private var goneRead = false, simsRead = false
+    /// Free Up Space's items at its shortest untouched time, by path.
+    private var allSuggestions: [String: Suggestion] {
+        Dictionary((suggestionList + computeSuggestions(quietHours: 12)).map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+    private func reviewItem(_ path: String, bytes: Int64, backedUp: Bool, note: String?) -> TrashReview.Item {
+        let identity = fileIdentity(path)
+        if let s = suggestionList.first(where: { $0.path == path }) ?? allSuggestions[path] {
+            return .init(path: path, name: s.name, bytes: bytes, cost: s.cost, why: s.why, detail: s.detail, note: note, identity: identity, kind: s.kind)
+        }
+        if backedUp { return .init(path: path, name: displayName(path), bytes: bytes, cost: .safe, why: "Backed up", detail: "Every branch is pushed and nothing is uncommitted, so you can clone it again.", note: note, identity: identity) }
+        if let m = latest.first(where: { $0.profile.path == path }) {
+            let a = adviceFor(m)
+            return .init(path: path, name: m.profile.displayName, bytes: bytes, cost: a.verdict == .keep ? .check : a.verdict, why: a.short, detail: a.reason, note: note, identity: identity)
+        }
+        // An old item inside a folder: as sure as its folder is.
+        let parent = (path as NSString).deletingLastPathComponent
+        let owner = latest.first { $0.profile.path == parent }
+        let made = owner.map { $0.profile.category.reproducible || $0.profile.category == .debugSymbols } ?? false
+        return .init(path: path, name: (path as NSString).lastPathComponent, bytes: bytes, cost: made && !looksIrreplaceable((path as NSString).lastPathComponent) ? .rebuild : .check,
+                     why: "Old item inside" + (owner.map { " " + $0.profile.displayName } ?? ""), detail: owner.map { adviceFor($0).reason }, note: note, identity: identity)
+    }
+    /// The full check again, then each item once more right before it moves, one at a time. Each is recorded as it goes, so it
+    /// can be put back even if the app is closed part way.
+    func moveReviewed() {
+        guard let current = review, current.stage == .ready, !current.chosen.isEmpty else { return }
+        let chosen = current.chosen
+        review?.stage = .moving; review?.finished = 0; review?.moving = nil
+        check(chosen.map(\.path), seen: current.seen, backedUp: current.backedUp) { result in
+            guard self.review?.id == current.id else { return }
+            var result = result
+            // A worktree you were told loses nothing goes only while git still says so.
+            for item in chosen where item.losesNothing && isWorktreeFolder(item.path) && self.worktrees[item.path]?.keepsEverything != true {
+                result.ready.removeAll { $0 == item.path }
+                if result.leftOut[item.path] == nil { result.leftOut[item.path] = .changed }
+            }
+            var cleanup = Cleanup(id: current.id, copiedAt: Date(), updatedAt: Date(), items: chosen.map { item in
+                let why = result.leftOut[item.path]
+                var entry = Cleanup.Item(path: item.path, bytes: item.bytes, status: why == nil ? .waiting : .leftOut, note: why?.rawValue)
+                if why == nil, isWorktreeFolder(item.path), let repository = worktreeRepository(item.path), let main = mainCheckout(repository), main != repository {
+                    entry.worktree = repository; entry.repository = main
+                }
+                return entry
+            })
+            self.record(cleanup)
+            let ready = result.ready
+            let seen = Dictionary(ready.map { ($0, current.seen[$0] ?? self.seenDate($0)) }, uniquingKeysWith: { a, _ in a })
+            let identities = Dictionary(chosen.map { ($0.path, $0.identity) }, uniquingKeysWith: { a, _ in a })
+            DispatchQueue.global(qos: .userInitiated).async {
+                var saved = Date(), open = ActivitySnapshot.capture(), looked = Date()
+                for (index, path) in ready.enumerated() {
+                    DispatchQueue.main.async { self.review?.moving = path; self.review?.finished = index }
+                    // The last look, at this item alone: unchanged, not open, and still the same item.
+                    if Date().timeIntervalSince(looked) > 5 { open = ActivitySnapshot.capture(); looked = Date() }
+                    let last = recheck([(path: path, seen: seen[path] ?? nil)], open: open.available ? open.observations : nil)
+                    let slot = cleanup.items.firstIndex { $0.path == path }!
+                    if !open.available { cleanup.items[slot].status = .notMoved; cleanup.items[slot].note = LeftOut.unchecked.rawValue }
+                    else if let why = last.leftOut[path] { cleanup.items[slot].status = .notMoved; cleanup.items[slot].note = why.rawValue }
+                    else if let identity = identities[path] ?? nil {
+                        switch moveToTrash(path, identity: identity) {
+                        case .success(let moved):
+                            cleanup.items[slot].status = .moved; cleanup.items[slot].trashed = [moved]
+                            // An Android emulator's .ini file goes with its folder.
+                            for extra in trashTargets([path]) where extra != path {
+                                if let id = fileIdentity(extra), case .success(let also) = moveToTrash(extra, identity: id) { cleanup.items[slot].trashed?.append(also) }
+                            }
+                        case .failure(let why): cleanup.items[slot].status = .notMoved; cleanup.items[slot].note = why.reason
+                        }
+                    } else { cleanup.items[slot].status = .notMoved; cleanup.items[slot].note = LeftOut.gone.rawValue }
+                    if Date().timeIntervalSince(saved) > 1 || index == ready.count - 1 {
+                        saved = Date(); cleanup.updatedAt = saved
+                        let state = cleanup
+                        DispatchQueue.main.sync { MainActor.assumeIsolated { self.record(state) } }
+                    }
+                }
+                DispatchQueue.main.async {
+                    let moved = Set(self.cleanups.first { $0.id == current.id }?.items.filter { $0.status == .moved }.map(\.path) ?? [])
+                    self.trashedSinceScan.formUnion(moved); self.selectedSuggestions.subtract(moved)
+                    self.trashWatch = nil
+                    self.review?.stage = .done; self.review?.moving = nil; self.review?.finished = ready.count
+                    if let proposal = current.from { self.dismiss(proposal) }
+                    self.refreshGone(); self.refreshVolume()
+                }
+            }
+        }
+    }
+    /// Closes the review. While items are moving it stays, so you see what happened to each.
+    func closeReview() { if review?.stage != .moving { review = nil } }
+    /// Shows a cleanup in History and saves its state as a new file.
+    private func record(_ cleanup: Cleanup) {
+        if let index = cleanups.firstIndex(where: { $0.id == cleanup.id }) { cleanups[index] = cleanup } else { cleanups.insert(cleanup, at: 0) }
+        do { try store?.append(cleanup) } catch { self.error = "The cleanup couldn't be saved to History: \(error.localizedDescription)" }
+    }
+    /// Why the last Put Back left something in the Trash, by path.
+    @Published private(set) var putBackProblems: [String: String] = [:]
+    @Published private(set) var puttingBack = false
+    /// Puts items of a cleanup back where they were; all of them when paths is nil. Never replaces anything.
+    func putBackItems(_ cleanupID: String, paths: [String]? = nil) {
+        guard !puttingBack, let cleanup = cleanups.first(where: { $0.id == cleanupID }) else { return }
+        let items = cleanup.items.filter { $0.canPutBack && (paths?.contains($0.path) ?? true) }
+        guard !items.isEmpty else { return }
+        puttingBack = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var problems: [String: String] = [:], back: Set<String> = []
+            for item in items {
+                let failed = (item.trashed ?? []).compactMap { putBack($0) }
+                if let why = failed.first { problems[item.path] = why } else { back.insert(item.path) }
+            }
+            DispatchQueue.main.async {
+                self.puttingBack = false
+                for item in items { self.putBackProblems[item.path] = problems[item.path] }
+                guard !back.isEmpty, var latest = self.cleanups.first(where: { $0.id == cleanupID }) else { return }
+                for index in latest.items.indices where back.contains(latest.items[index].path) { latest.items[index].status = .putBack }
+                latest.updatedAt = Date()
+                self.record(latest)
+                self.trashedSinceScan.subtract(back); self.vanished.subtract(back)
+                self.refreshGone(); self.refreshTrash()
+            }
+        }
+    }
+    private var followingTrash = false
+    /// Looks at what the app moved: whether you've emptied it, or put it back in Finder. Once a worktree is gone for good,
+    /// its repository is told, so its branch can be used again; before that, putting it back gives a working worktree.
+    func followTrash() {
+        guard !followingTrash, review?.stage != .moving else { return }
+        let open = cleanups.filter { $0.items.contains(where: \.canPutBack) }
+        guard !open.isEmpty else { return }
+        followingTrash = true
+        DispatchQueue.global(qos: .utility).async {
+            var changed: [String: [String: TrashedState]] = [:]
+            for cleanup in open {
+                for item in cleanup.items where item.canPutBack {
+                    guard let state = item.trashed?.first.map(trashedState), state == .emptied || state == .back else { continue }
+                    changed[cleanup.id, default: [:]][item.path] = state
+                    if state == .emptied, let worktree = item.worktree, let repository = item.repository { forgetWorktree(worktree, repository: repository) }
+                }
+            }
+            DispatchQueue.main.async {
+                self.followingTrash = false
+                guard !changed.isEmpty else { return }
+                for (id, states) in changed {
+                    guard var cleanup = self.cleanups.first(where: { $0.id == id }) else { continue }
+                    for index in cleanup.items.indices where cleanup.items[index].canPutBack {
+                        switch states[cleanup.items[index].path] {
+                        case .emptied: cleanup.items[index].emptied = true
+                        case .back: cleanup.items[index].status = .putBack; self.trashedSinceScan.remove(cleanup.items[index].path); self.vanished.remove(cleanup.items[index].path)
+                        default: break
+                        }
+                    }
+                    cleanup.updatedAt = Date()
+                    self.record(cleanup)
+                }
+                self.refreshVolume(); self.refreshGone()
+            }
+        }
+    }
+
+    // MARK: Suggestions from agents
+
+    /// Suggestions waiting for you, newest first.
+    @Published private(set) var proposals: [Proposal] = []
+    func loadProposals() {
+        guard let store else { return }
+        let found = store.proposals()
+        if found != proposals { proposals = found }
+    }
+    func review(_ proposal: Proposal) { startReview(proposal.items.map { normalized($0.path) }, from: proposal) }
+    func dismiss(_ proposal: Proposal) {
+        do { try store?.finishProposal(proposal.id) } catch { self.error = "The suggestion couldn't be closed: \(error.localizedDescription)" }
+        proposals.removeAll { $0.id == proposal.id }
+    }
+
+    // MARK: A command instead
+
+    /// Copies one Move-to-Trash command for what the review holds, test devices included, and watches until it has run.
+    /// For moving them from your own terminal instead of here.
+    func copyReviewedCommand() {
+        guard let current = review, current.stage == .ready else { return }
+        let paths = current.chosen.map(\.path) + current.leftOut.filter { $0.value == .device }.map(\.key)
+        guard !paths.isEmpty else { return }
+        review?.stage = .checking
+        // Checked again first: the review may have been open a while.
+        check(paths, seen: current.seen, backedUp: current.backedUp) { result in
+            guard self.review?.id == current.id else { return }
+            self.finishCopy((result.ready, current.leftOut.filter { $0.value != .device }.merging(result.leftOut) { _, new in new }), sizes: current.sizes)
+            if let proposal = current.from { self.dismiss(proposal) }
+            self.review = nil
+        }
+    }
+    private func finishCopy(_ result: (ready: [String], leftOut: [String: LeftOut]), sizes: [String: Int64]) {
         let id = UUID().uuidString
         var result = result
         if !result.ready.isEmpty {
@@ -1130,7 +1443,6 @@ struct FolderRow: Identifiable {
                 result.ready = []
             }
         }
-        TrashCopyState.shared.finish(paths, copied: result.ready.count, leftOut: result.leftOut.count)
         trashSizes = sizes
         trashWatch = TrashWatch(id: id, paths: result.ready, bytes: result.ready.reduce(0) { $0 + (sizes[$1] ?? 0) }, leftOut: result.leftOut)
         // Items left out stay ticked, so you can see which they were and the Copy button keeps saying what it copied.
@@ -1150,7 +1462,9 @@ struct FolderRow: Identifiable {
         let expires = Date().addingTimeInterval(TrashWatch.lifetime)
         let posix = readsPOSIX(shell)
         // A worktree names its repository in its .git file; only a real repository in your home folder is told it's gone.
-        let prune = Array(Set(targets.compactMap { isWorktreeFolder($0) ? worktrees[$0]?.mainRepository : nil }))
+        // Not one with a worktree still in the Trash that you may put back: git would forget that one too.
+        let waiting = Set(cleanups.flatMap(\.items).filter(\.canPutBack).compactMap(\.repository))
+        let prune = Array(Set(targets.compactMap { isWorktreeFolder($0) ? worktrees[$0]?.mainRepository : nil }).subtracting(waiting))
             .filter { repo in var st = stat(); return pathFitsCommand(repo, home: home, temporary: []) && lstat(repo + "/.git", &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR && (posix || !repo.contains("\\")) }.sorted()
         let inline = trashCommand(targets, prune: prune, expires: expires, simulators: simulators)
         if posix && inline.utf8.count <= trashInlineLimit { return inline }
@@ -1441,16 +1755,15 @@ struct FolderRow: Identifiable {
             }
         }
     }
-    /// After a copy left items out because they changed since the scan: scans only the folders they're in, then copies the
-    /// command again for everything that was ticked, so the new command replaces the old one.
-    func scanChangedAndCopy() {
-        guard let watch = trashWatch else { return }
-        let changed = watch.leftOut.filter { $0.value == .changed }.map(\.key)
+    /// For items a review left out because they changed: scans only the folders they're in, then reviews everything again.
+    func scanChangedAndReview() {
+        guard let current = review, current.stage == .ready else { return }
+        let changed = current.leftOut.filter { $0.value == .changed }.map(\.key)
         guard !changed.isEmpty else { return }
         let measured = Set(latest.map(\.profile.path))
         let folders = Array(Set(changed.map { measured.contains($0) ? $0 : ($0 as NSString).deletingLastPathComponent })).sorted()
-        let again = watch.paths + changed
-        scan(only: folders) { [weak self] in self?.copyTrash(again) }
+        review = nil
+        scan(only: folders) { [weak self] in self?.startReview(current.paths, sizes: current.sizes.filter { !changed.contains($0.key) }, seen: current.seen.filter { !changed.contains($0.key) }, backedUp: current.backedUp, from: current.from) }
     }
     func inspectChildren(_ item: FolderMeasurement, simulatorApps: Bool = false) {
         guard !inspecting, !running, store != nil, !preferences.excluded(item.profile.path) else { return }
@@ -1508,7 +1821,7 @@ struct FolderRow: Identifiable {
         if let change = usageChange(usage, from: week.lowerBound, to: week.upperBound) {
             text += "Free space in the last 7 days: \(byteLabel(change.from.free)) → \(byteLabel(change.to.free)).\n\n"
         }
-        text += "Context Cleaner never deletes anything. Tick items off as you remove them yourself, in Finder or with the command shown. Space comes back when you empty the Trash. Sizes are from each folder's latest scan; folders inside others are counted once in totals.\n\n"
+        text += "Context Cleaner moves only what you approve to the Trash, and never empties it. Space comes back when you do. Sizes are from each folder's latest scan; folders inside others are counted once in totals.\n\n"
         func line(_ m: FolderMeasurement, _ a: Advice) -> String {
             "**\(m.profile.displayName.replacingOccurrences(of: "*", with: ""))** · \(m.allocatedBytes.map(byteLabel) ?? "size unknown") · \(a.short)"
         }
@@ -1518,7 +1831,7 @@ struct FolderRow: Identifiable {
         text += "## Free up space now · \(byteLabel(quick.reduce(Int64(0)) { $0 + $1.bytes })) in \(quick.count) \(quick.count == 1 ? "item" : "items") untouched for \(quietHours >= 24 ? "\(quietHours / 24) \(quietHours == 24 ? "day" : "days")" : "\(quietHours) hours") or longer\n\n"
         for s in quick.prefix(60) { text += "- [ ] **\(s.name.replacingOccurrences(of: "*", with: ""))** · \(byteLabel(s.bytes)) · \(s.cost.title) · \(s.why)\n  `\(s.path)`\n" }
         if quick.count > 60 { text += "- and \(quick.count - 60) more in the app\n" }
-        if !quick.isEmpty { text += "\nTo remove them, tick them in Free Up Space and copy one command. It checks each item again first, and works for an hour.\n" }
+        if !quick.isEmpty { text += "\nTo remove them, tick them in Free Up Space and choose Review for the Trash. Each is checked again, and you can put it back until you empty the Trash.\n" }
         text += "\n"
         text += "## 1. Safe to remove · \(byteLabel(uniqueAllocatedTotal(safe))) in \(safe.count) \(safe.count == 1 ? "folder" : "folders")\n\n"
         text += safe.isEmpty ? "Nothing yet. Scan again after a few days of normal work.\n\n" : ""
@@ -1532,7 +1845,7 @@ struct FolderRow: Identifiable {
         for (m, a) in inside {
             text += "- [ ] **\(m.profile.displayName)** · \(byteLabel(a.staleBytes)) in \(a.staleItems.count) \(a.staleItems.count == 1 ? "item" : "items")\n"
             for item in a.staleItems.prefix(8) { text += "  - \(item.name) · \(byteLabel(item.bytes))\(item.modifiedAt.map { " · changed " + ageText($0) } ?? "")\n" }
-            text += "  Tick them in Free Up Space to copy a command for them.\n"
+            text += "  Tick them in Free Up Space to review them for the Trash.\n"
         }
         text += "\n## 3. Rebuildable · \(byteLabel(uniqueAllocatedTotal(rebuild))) in \(rebuild.count) \(rebuild.count == 1 ? "folder" : "folders")\n\nIn use, but rebuilt or downloaded again if you remove them. Remove between builds.\n\n"
         for m in rebuild.prefix(40) {

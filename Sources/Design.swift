@@ -19,7 +19,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     }
     var subtitle: String {
         switch self {
-        case .freeUp: return "What nothing has touched for a while, biggest first. Tick it, copy one command, paste it in your terminal."
+        case .freeUp: return "What nothing has touched for a while, biggest first. Tick it, review it, and move it to the Trash."
         case .overview: return "How full your disk is, and what's filling it."
         case .locations: return "Every folder Context Cleaner knows, biggest first."
         case .watching: return "Folders you check on, like caches that keep coming back. Scans measure these first."
@@ -196,10 +196,10 @@ struct VerdictCard: View {
                 .font(.caption).foregroundStyle(.secondary)
             if !advice.staleItems.isEmpty { staleSection }
             Divider()
-            Text("How to remove it yourself").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text("How to remove it").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(advice.howTo).font(.callout).fixedSize(horizontal: false, vertical: true)
             if let trashPath, advice.verdict != .keep {
-                TrashCopyButton(paths: [trashPath])
+                TrashButton(paths: [trashPath])
             }
             if let command = advice.command {
                 HStack(spacing: 8) {
@@ -232,90 +232,33 @@ struct VerdictCard: View {
             HStack(spacing: 8) {
                 Button("Show in Finder") { revealInFinder(items.map(\.path)) }
                     .controlSize(.small).help("Selects these items in Finder. Press ⌘⌫ there to move them to the Trash yourself.")
-                TrashCopyButton(paths: items.map(\.path), bytes: advice.staleBytes)
+                TrashButton(paths: items.map(\.path))
             }
         }
     }
 }
 
-/// What happened to the last Trash command you asked for, for every Copy button to show.
-@MainActor final class TrashCopyState: ObservableObject {
-    static let shared = TrashCopyState()
-    @Published private(set) var paths: [String] = []
-    @Published private(set) var checking = false
-    @Published private(set) var copied = 0
-    @Published private(set) var leftOut = 0
-    func start(_ paths: [String]) { self.paths = paths; checking = true; copied = 0; leftOut = 0 }
-    func finish(_ paths: [String], copied: Int, leftOut: Int) { self.paths = paths; checking = false; self.copied = copied; self.leftOut = leftOut }
-}
-/// The one Copy Move-to-Trash button. It rechecks the folders first, then says what it copied, or why it copied nothing.
-/// A big selection, or one with Review first folders, asks once in place before copying. After a copy, a button beside it
-/// opens your terminal, chosen in Settings, so you can paste.
-struct TrashCopyButton: View {
+/// The one button that sends things toward the Trash. It opens the review; nothing moves from here.
+struct TrashButton: View {
     let paths: [String]
-    var bytes: Int64? = nil
-    /// Sizes for items outside the scanned folders, which the app doesn't otherwise know.
+    /// Sizes and newest changes for items outside the scanned folders, which the app doesn't otherwise know, and the
+    /// checkouts git must still call backed up.
     var sizes: [String: Int64] = [:]
-    /// For items outside the scanned folders: their newest change, and the checkouts git must still call backed up.
     var seen: [String: Date] = [:]
     var backedUp: [String] = []
     var prominent = false
-    /// Shift-Command-C copies, for the one main Copy button on screen.
-    var shortcut = false
-    /// A different name for the button before it's clicked.
     var label: String? = nil
-    /// Asked in place before copying, from trashConfirmation. Nil copies straight away.
-    var confirm: String? = nil
-    @ObservedObject private var state = TrashCopyState.shared
-    @AppStorage(terminalDefaultsKey) private var terminalID = ""
-    /// The paths a confirmation is showing for. Changing the selection drops it.
-    @State private var asking: [String]?
     var body: some View {
-        if let confirm, asking == paths, !paths.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { confirmText(confirm).fixedSize(); confirmButtons }
-                VStack(alignment: .leading, spacing: 6) { confirmText(confirm).fixedSize(horizontal: false, vertical: true); HStack(spacing: 8) { confirmButtons } }
-            }.padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Color.caution.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
-        } else {
-            HStack(spacing: 8) {
-                copyButton
-                if !paths.isEmpty && state.paths == paths && !state.checking && state.copied > 0 {
-                    let terminal = chosenTerminal(terminalID)
-                    Button { openTerminal(terminal) } label: { Label("Open \(terminal.name)", systemImage: "terminal") }
-                        .controlSize(prominent ? .regular : .small)
-                        .help("Opens \(terminal.name). Paste with Command-V and press Return. Choose another terminal in Settings.")
-                }
-            }
-        }
-    }
-    private func confirmText(_ text: String) -> some View {
-        Label(text, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.primary)
-            .symbolRenderingMode(.multicolor)
-    }
-    @ViewBuilder private var confirmButtons: some View {
-        Button("Cancel") { asking = nil }.controlSize(.small).keyboardShortcut(.cancelAction)
-        Button("Copy Anyway") { asking = nil; requestTrashCopy(paths, bytes: bytes, sizes: sizes, seen: seen, backedUp: backedUp) }
-            .buttonStyle(.borderedProminent).controlSize(.small)
-    }
-    private var copyButton: some View {
-        let mine = !paths.isEmpty && state.paths == paths
-        let title: String = {
-            guard mine else { return (label ?? "Copy Move-to-Trash Command") + (paths.count > 1 ? " (\(paths.count))" : "") }
-            if state.checking { return "Checking \(paths.count == 1 ? "the folder" : "\(paths.count) items")…" }
-            if state.copied == 0 { return "Nothing copied" }
-            return paths.count == 1 ? "Copied" : state.copied == paths.count ? "Copied all \(paths.count)" : "Copied \(state.copied) of \(paths.count)"
-        }()
-        let symbol = mine && !state.checking ? (state.copied > 0 ? "checkmark.circle.fill" : "exclamationmark.circle") : "doc.on.clipboard"
         let button = Button {
-            if confirm != nil && asking != paths { asking = paths } else { asking = nil; requestTrashCopy(paths, bytes: bytes, sizes: sizes, seen: seen, backedUp: backedUp) }
-        } label: { Label(title, systemImage: symbol).monospacedDigit().contentTransition(.numericText()) }
-            .controlSize(.small).disabled(paths.isEmpty || state.checking)
-            .help("Checks each item is still there, not open in an app and unchanged since the scan, then copies one Terminal command that moves them to the Trash and prints a line for each. Put Back works. Context Cleaner never runs it." + (shortcut ? " Shortcut: Shift-Command-C." : ""))
-            .keyboardShortcut(shortcut ? KeyboardShortcut("c", modifiers: [.command, .shift]) : nil)
-        return Group { if prominent { button.buttonStyle(.borderedProminent).controlSize(.regular) } else { button } }
+            NotificationCenter.default.post(name: .reviewTrash, object: nil, userInfo: ["paths": paths, "sizes": sizes, "seen": seen, "backedUp": backedUp])
+        } label: { Label(label ?? (paths.count > 1 ? "Review \(paths.count) for the Trash…" : "Review for the Trash…"), systemImage: "trash").monospacedDigit() }
+            .disabled(paths.isEmpty)
+            .help("Checks each item again, then shows exactly what would go to the Trash and what stays. Nothing moves until you choose to there." + (prominent ? " Shortcut: Command-Delete." : ""))
+        if prominent { button.buttonStyle(.borderedProminent).keyboardShortcut(.delete, modifiers: .command) } else { button.controlSize(.small) }
     }
 }
+/// Asks the app to check items and show the review.
+extension Notification.Name { static let reviewTrash = Notification.Name("ContextCleaner.reviewTrash") }
 
 // One place for each small system action, so every button does it the same way.
 /// Puts text on the clipboard, replacing what was there.
@@ -350,16 +293,6 @@ func chosenTerminal(_ saved: String?, installed: (String) -> Bool = terminalInst
 func openTerminal(_ app: TerminalApp) {
     guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.id) else { return }
     NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-}
-
-/// Asks the app to copy a Move-to-Trash command and watch its folders until they're gone.
-extension Notification.Name { static let copyTrash = Notification.Name("ContextCleaner.copyTrash") }
-/// seen gives the newest change for items the scan doesn't know, and backedUp lists checkouts that must still be backed up
-/// by git when you copy, such as projects from Everything else.
-func requestTrashCopy(_ paths: [String], bytes: Int64? = nil, sizes: [String: Int64] = [:], seen: [String: Date] = [:], backedUp: [String] = []) {
-    var info: [String: Any] = ["paths": paths, "sizes": sizes, "seen": seen, "backedUp": backedUp]
-    if let bytes { info["bytes"] = bytes }
-    NotificationCenter.default.post(name: .copyTrash, object: nil, userInfo: info)
 }
 
 extension Color {
